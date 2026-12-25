@@ -43,6 +43,10 @@ To run the browser version locally, serve the `web` folder: `python -m http.serv
 録音を刻んでビートを作るサンプラーです。Windows の VST3 とスタンドアローン、ブラウザー版（スマホ対応）があります。
 使い方は [docs/manual.ja.txt](docs/manual.ja.txt) を見てください。
 
+## Contact / お問い合わせ
+
+otakimaybe@gmail.com, or Issues.
+
 ## Licence
 
 Copyright (C) 2026 Sakamoto Mahito (坂本真人). GPL-3.0-or-later. See [LICENSE](LICENSE). Beats you make with Kizami are not covered by it.
