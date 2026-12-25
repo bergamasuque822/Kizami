@@ -24,7 +24,8 @@ const total = (l = S.layer) => S.bars[l] * S.per[l];    // steps in one layer
 const lcm = (a, b) => { let x = a, y = b; while (y) [x, y] = [y, x % y]; return a / x * b; };
 
 // ---- audio ----
-const worker = new Worker('engine.js');
+const V = new URL(document.currentScript.src).search;      // the website adds a version here, so an update is never mixed with old files
+const worker = new Worker('engine.js' + V);
 let ctx = null, analyser = null, master = null, playing = null, wantPlay = false, busy = false, stale = false, jobs = {}, jobId = 0, lastJob = '';
 let fxNode;                                    // effects on the audio thread; null where the browser has none, undefined until known
 
@@ -39,7 +40,7 @@ function audio() {
     halve.gain.value = 0.5; soft.curve = curve; halve.connect(soft).connect(ctx.destination);
     master = halve; analyser.connect(master);
     const start = async () => {
-      await ctx.audioWorklet.addModule('engine.js');
+      await ctx.audioWorklet.addModule('engine.js' + V);
       const n = new AudioWorkletNode(ctx, 'kizami-fx', { numberOfInputs: 2, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit', processorOptions: { fx: S.fx } });
       n.connect(analyser); return n;
     };
