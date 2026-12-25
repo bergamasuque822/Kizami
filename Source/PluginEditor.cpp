@@ -118,7 +118,16 @@ void KizamiLook::drawButtonText (juce::Graphics& g, juce::TextButton& b, bool, b
     g.setFont (big ? font (20.0f, true) : fontFor (b.getButtonText(), 15.0f));
     g.setColour (b.findColour (b.getToggleState() ? juce::TextButton::textColourOnId : juce::TextButton::textColourOffId)
                   .withMultipliedAlpha (b.isEnabled() ? 1.0f : 0.35f));
-    g.drawText (b.getButtonText(), b.getLocalBounds().reduced (4, 0), juce::Justification::centred, true);
+    auto area = b.getLocalBounds().reduced (4, 0);
+    if (b.getProperties()["dot"])                  // 録音の赤い丸。録音中はボタンが赤いので白にする
+    {
+        const auto dot = area.removeFromLeft (16).toFloat().withSizeKeepingCentre (9.0f, 9.0f).translated (1.0f, 0.0f);
+        g.saveState();
+        g.setColour (b.getToggleState() ? juce::Colours::white : juce::Colour (0xffe0503c));
+        g.fillEllipse (dot);
+        g.restoreState();
+    }
+    g.drawText (b.getButtonText(), area, juce::Justification::centred, true);
     if (b.getProperties()["menu"])
     {
         const float w = (float) b.getWidth(), h = (float) b.getHeight();
@@ -1399,8 +1408,8 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     setup (stepsTab, "Pattern", "Place notes on the grid", [this] { proc.padView = false; updateView(); });
     setup (padsTab, "Pads", "Play the sounds by hand", [this] { proc.padView = true; updateView(); });
     setup (rec, "Rec", "Record what you play into the pattern. Undo removes the whole take", [this] { proc.setRecording (! proc.engine.recording); updateView(); });
-    setup (click, "Click", "Play each sound to its end", [this] { pads.releaseAll(); proc.engine.holdMode = false; updateView(); });
-    setup (hold, "Hold", "Play only while the pad is held down", [this] { pads.releaseAll(); proc.engine.holdMode = true; updateView(); });
+    setup (click, "Click", "Play each sound to its end, from pads and MIDI", [this] { pads.releaseAll(); proc.engine.holdMode = false; updateView(); });
+    setup (hold, "Hold", "Play only while the pad or MIDI key is held down", [this] { pads.releaseAll(); proc.engine.holdMode = true; updateView(); });
     for (auto* b : { &sampleTab, &drumTab, &stepsTab, &padsTab, &click, &hold })
     {
         const bool view = b == &stepsTab || b == &padsTab;            // レイヤーは琥珀色、画面の種類は白で区別する
@@ -1413,6 +1422,7 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     drumGrid.onMenu = [this] (int row) { drumGrid.selected = row; refresh(); showSoundMenu (true); };
     grid.onMenu = [this] (int row) { showSliceMenu (row); };
     pads.onMenu = [this] (int row) { if (proc.layer == 1) drumGrid.onMenu (row); else showSliceMenu (row); };
+    rec.getProperties().set ("dot", true);
     rec.setColour (juce::TextButton::buttonColourId, cControl);
     rec.setColour (juce::TextButton::buttonOnColourId, cMute);
     rec.setColour (juce::TextButton::textColourOnId, juce::Colours::white);
@@ -1497,7 +1507,7 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     stepsBox.setBounds (120, 324, 142, 24);
     linkButton.setBounds (272, 324, 52, 24);
     tabs.setBounds (640, 324, 328, 24);
-    rec.setBounds (14, 324, 60, 24);
+    rec.setBounds (14, 324, 64, 24);
     click.setBounds (86, 324, 58, 24);
     hold.setBounds (144, 324, 58, 24);
     grid.setBounds (0, 353, W, 236);

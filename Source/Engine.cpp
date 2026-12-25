@@ -747,6 +747,7 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
     const int audDrum = auditionDrum.exchange (-1);
     if (audDrum >= 0) addEvent ({ 0, 2, audDrum, -2, -1, false, true, false });
 
+    const bool holding = holdMode.load();          // Click なら、鍵盤を離しても最後まで鳴らす。パッドと同じ
     for (const auto meta : midi)
     {
         const auto m = meta.getMessage();
@@ -755,9 +756,10 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
         if (m.getChannel() == 10)                  // MIDI チャンネル10 はドラム (C1 から順に8音)
         {
             if (m.isNoteOn()) addEvent ({ off, 2, note - 36, note, -1, false, true, false });
+            else if (m.isNoteOff() && holding) addEvent ({ off, 0, note - 36, note, 0, true, true, false });
         }
         else if (m.isNoteOn())  addEvent ({ off, 2, note - 36, note, -1, false, false, false });
-        else if (m.isNoteOff()) addEvent ({ off, 0, 0, note, 0, true, false, false });
+        else if (m.isNoteOff()) { if (holding) addEvent ({ off, 0, 0, note, 0, true, false, false }); }
         else if (m.isAllNotesOff() || m.isAllSoundOff()) addEvent ({ off, 0, 0, -1, 0, true, false, false });
     }
     std::sort (events.begin(), events.begin() + numEvents,

@@ -551,6 +551,19 @@ int main (int argc, char** argv)
             auto z = w.getPattern();
             check (z.steps == std::vector<int> ({ -1, -1, -1, -1, 3, -2, -2, -2, -1, -1, 5, -1, -1, -1, -1, -1 }) && z.drums[4][12] == 1 && z.drums[4][13] == -2 && z.drums[4][14] == -2 && z.drums[4][15] == -1, "hold records the length as linked steps");
 
+            // MIDI も Click と Hold に従う: 0.05秒で鍵盤を離し、0.15秒あとにまだ鳴っているか
+            for (bool drum : { false, true }) for (bool hold : { false, true })
+            {
+                w.clearSteps(); w.clearDrums(); w.engine.recording = false; w.engine.holdMode = hold; set (w, "gate", 1); set (w, "d_gate", 1);
+                h.playing = false; run (w, h, 6, 480);
+                const int ch = drum ? 10 : 1, note = drum ? 36 + 4 : 36 + 2;       // Open hat は長く鳴る
+                juce::AudioBuffer<float> b (2, 9600); juce::MidiBuffer m;
+                m.addEvent (juce::MidiMessage::noteOn (ch, note, 1.0f), 0); m.addEvent (juce::MidiMessage::noteOff (ch, note), 2400);
+                w.processBlock (b, m);
+                const bool rings = b.getMagnitude (0, 7200, 2400) > 0.0005f;
+                check (rings == ! hold && b.getMagnitude (0, 0, 2400) > 0.01f, juce::String ("MIDI ") + (drum ? "drum" : "slice") + (hold ? " stops on release in Hold" : " plays through in Click"));
+            }
+
             // 少し早めに離しても短くならず、少し遅れて離しても伸びすぎない
             for (auto [len, cells] : { std::pair<double, int> { 0.82, 4 }, { 0.98, 4 }, { 1.02, 4 }, { 1.12, 5 } })
             {
@@ -671,7 +684,7 @@ int main (int argc, char** argv)
     h.playing = false; run (p, h, 1, 512);
     juce::AudioBuffer<float> mb (2, 4800);
     juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (1, 38, 1.0f), 1000); m.addEvent (juce::MidiMessage::noteOff (1, 38), 3000);
-    p.processBlock (mb, m);
+    p.engine.holdMode = true; p.processBlock (mb, m); p.engine.holdMode = false;
     check (mb.getMagnitude (0, 990) < 1.0e-4f && mb.getMagnitude (1000, 1500) > 0.01f && mb.getMagnitude (4500, 300) < 1.0e-3f,
            "MIDI note on/off is sample accurate, before " + juce::String (mb.getMagnitude (0, 990), 6) + " after " + juce::String (mb.getMagnitude (4500, 300), 6));
 
