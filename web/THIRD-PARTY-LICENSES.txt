@@ -1,5 +1,5 @@
 Kizami
-Copyright (C) 2026 坂本真人
+Copyright (C) 2026 Sakamoto Mahito (坂本真人)
 
 Kizami is free software: you can redistribute it and/or modify it under
 the terms of the GNU General Public License as published by the Free

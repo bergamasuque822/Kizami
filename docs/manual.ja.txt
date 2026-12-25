@@ -78,7 +78,7 @@ Visual Studio 2022（C++）と CMake を入れ、「ソースコード」フォ�
 初回は JUCE 7.0.12 を自動でダウンロードします。
 
 ■ ライセンス
-Copyright (C) 2026 坂本真人
+Copyright (C) 2026 Sakamoto Mahito (坂本真人)
 Kizami は GNU General Public License v3（またはそれ以降の版）で公開する自由ソフトウェアです。無保証です。
 使うのも、配るのも、改造するのも自由です。改造したものを配るときは、同じ条件でソースも公開してください。
 Kizami で作った曲には、このライセンスはかかりません。

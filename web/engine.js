@@ -1,4 +1,4 @@
-// Kizami. Copyright (C) 2026 坂本真人
+// Kizami. Copyright (C) 2026 Sakamoto Mahito (坂本真人)
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Kizami sound engine for the browser. Same maths as the desktop version.
 // It renders one seamless loop offline; playback and WAV export use the same samples.

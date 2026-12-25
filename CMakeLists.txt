@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-# Kizami. Copyright (C) 2026 坂本真人
+# Kizami. Copyright (C) 2026 Sakamoto Mahito (坂本真人)
 # SPDX-License-Identifier: GPL-3.0-or-later
 # GPL v3 で公開するので、JUCE の起動画面は表示しない (JUCE_DISPLAY_SPLASH_SCREEN=0)。
 # ソースを公開しない形で配るときは、JUCE の商用ライセンスが別に必要。
@@ -42,6 +42,7 @@ juce_add_plugin(Kizami
     ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/Assets/icon-512.png"
     ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/Assets/icon-48.png"
     COMPANY_NAME "Kizami"
+    COMPANY_COPYRIGHT "Copyright (C) 2026 Sakamoto Mahito"
     BUNDLE_ID com.kizami.sampler
     PLUGIN_MANUFACTURER_CODE Kzmi
     PLUGIN_CODE Kzm1
