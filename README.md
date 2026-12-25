@@ -1,11 +1,13 @@
 # Kizami
 
+**Home page and downloads / 公式サイト・ダウンロード: https://bergamasuque822.github.io/Kizami/**
+
 A sampling beat maker. Open a recording, choose a few seconds, chop it into slices and place them on a step grid. Add drums on a second layer with its own effects, then export the loop as WAV or MP3.
 
 ![Kizami, drum layer](docs/screenshot.png)
 
-- Windows: VST3 plug-in and standalone app (64 bit). Download it from [Releases](../../releases).
-- Browser and phone: the `web` folder. It needs no installation and no build step.
+- Windows: VST3 plug-in and standalone app (64 bit). [Download](https://github.com/bergamasuque822/Kizami/releases/latest/download/Kizami-Windows.zip).
+- Browser and phone: [open it here](https://bergamasuque822.github.io/Kizami/web/). The source is in the `web` folder. It needs no installation and no build step.
 
 Kizami is a beta. It passes its own tests and pluginval at strictness 8, but has seen little use on real machines so far. Reports are welcome in Issues.
 
