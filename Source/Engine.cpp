@@ -1,4 +1,4 @@
-// Kizami. Copyright (C) 2026 The Kizami authors
+// Kizami. Copyright (C) 2026 坂本真人
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Engine.h"
 #include <algorithm>

@@ -18,7 +18,7 @@ Kizami is a beta. It passes its own tests and pluginval at strictness 8, but has
 - Drive, low pass, high pass, reverb, pump and output for each layer
 - WAV (16, 24, 32 bit float) and MP3 export up to 48 kHz
 
-No recordings are included. If you release a beat, make sure you may use the recording it came from: the composition can be out of copyright while the recording is not.
+No recordings are included.
 
 ## Install on Windows
 
@@ -40,11 +40,10 @@ To run the browser version locally, serve the `web` folder: `python -m http.serv
 
 録音を刻んでビートを作るサンプラーです。Windows の VST3 とスタンドアローン、ブラウザー版（スマホ対応）があります。
 使い方は [docs/manual.ja.txt](docs/manual.ja.txt) を見てください。
-クラシックの曲の著作権が切れていても、録音には権利が残っていることがあります。公開するビートには、許可のある録音を使ってください。
 
 ## Licence
 
-GPL-3.0-or-later. See [LICENSE](LICENSE). Beats you make with Kizami are not covered by it.
+Copyright (C) 2026 坂本真人. GPL-3.0-or-later. See [LICENSE](LICENSE). Beats you make with Kizami are not covered by it.
 Kizami uses JUCE, the Steinberg VST 3 SDK, LAME, lamejs and Barlow. Their terms are in [Assets/THIRD-PARTY-LICENSES.txt](Assets/THIRD-PARTY-LICENSES.txt) and [web/THIRD-PARTY-LICENSES.txt](web/THIRD-PARTY-LICENSES.txt).
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.

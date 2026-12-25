@@ -1,5 +1,5 @@
 Kizami
-Copyright (C) 2026 The Kizami authors
+Copyright (C) 2026 坂本真人
 
 Kizami is free software: you can redistribute it and/or modify it under
 the terms of the GNU General Public License as published by the Free
@@ -11,8 +11,7 @@ WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS
 FOR A PARTICULAR PURPOSE. See the GNU General Public License below for
 more details.
 
-The licence covers the program. Beats you make with it are yours, but the
-recordings you load may belong to someone else.
+The licence covers the program, not the beats you make with it.
 
 Kizami for Windows uses:
 

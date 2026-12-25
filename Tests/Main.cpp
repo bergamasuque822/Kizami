@@ -1,4 +1,4 @@
-// Kizami. Copyright (C) 2026 The Kizami authors
+// Kizami. Copyright (C) 2026 坂本真人
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 音と保存まわりの自動テスト。引数: 出力フォルダ
 #include "../Source/PluginProcessor.h"
@@ -74,7 +74,7 @@ int main (int argc, char** argv)
     juce::File dir (argc > 1 ? juce::String (argv[1]) : juce::File::getCurrentWorkingDirectory().getFullPathName());
     dir.createDirectory();
 
-    // 弦楽のような、立ち上がりの緩い和音進行 (30秒, 44.1kHz)
+    // 立ち上がりの緩い和音進行 (30秒, 44.1kHz)
     const double fsr = 44100;
     juce::AudioBuffer<float> src (2, (int) (30 * fsr));
     const int chords[4][4] = { { 57, 60, 64, 69 }, { 53, 57, 60, 65 }, { 48, 55, 60, 64 }, { 55, 59, 62, 67 } };
@@ -91,7 +91,7 @@ int main (int argc, char** argv)
             src.setSample (ch, i, (float) (s * env * 0.25));
         }
     }
-    const auto file = dir.getChildFile (juce::String (juce::CharPointer_UTF8 ("弦楽四重奏 第1楽章.wav")));
+    const auto file = dir.getChildFile (juce::String (juce::CharPointer_UTF8 ("録音 01.wav")));
     wav (file, src, fsr);
 
     KizamiProcessor p;

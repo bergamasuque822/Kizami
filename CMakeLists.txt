@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-# Kizami. Copyright (C) 2026 The Kizami authors
+# Kizami. Copyright (C) 2026 坂本真人
 # SPDX-License-Identifier: GPL-3.0-or-later
 # GPL v3 で公開するので、JUCE の起動画面は表示しない (JUCE_DISPLAY_SPLASH_SCREEN=0)。
 # ソースを公開しない形で配るときは、JUCE の商用ライセンスが別に必要。

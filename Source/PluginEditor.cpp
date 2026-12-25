@@ -1,4 +1,4 @@
-// Kizami. Copyright (C) 2026 The Kizami authors
+// Kizami. Copyright (C) 2026 坂本真人
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "PluginEditor.h"
 #include <BinaryData.h>
@@ -51,6 +51,7 @@ KizamiFonts::KizamiFonts()
 //==============================================================================
 KizamiLook::KizamiLook()
 {
+    setColour (juce::ScrollBar::thumbColourId, cLineHi);
     const auto clearC = juce::Colours::transparentBlack;
     setColour (juce::Slider::textBoxTextColourId, cText);
     setColour (juce::Slider::textBoxOutlineColourId, clearC);
@@ -1126,7 +1127,18 @@ AboutPanel::AboutPanel()
     text.setColour (juce::TextEditor::textColourId, cText);
     text.setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
     text.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
-    text.setText (juce::String::fromUTF8 (BinaryData::THIRDPARTYLICENSES_txt, BinaryData::THIRDPARTYLICENSES_txtSize), false);
+    // 入力欄の文字は自動で別のフォントに替わらないので、漢字を含む行だけ日本語のフォントで入れる
+    const auto all = juce::String::fromUTF8 (BinaryData::THIRDPARTYLICENSES_txt, BinaryData::THIRDPARTYLICENSES_txtSize).replace ("\r\n", "\n");
+    text.setScrollbarsShown (true);
+    for (int from = 0, line = 0; from < all.length(); ++line)
+    {
+        int to = all.indexOfChar (from, '\n') + 1;
+        if (to <= 0 || line >= 3) to = all.length();   // 名前は2行目。残りはまとめて入れる
+        const auto part = all.substring (from, to);
+        text.setFont (fontFor (part, 15.0f));
+        text.insertTextAtCaret (part);
+        from = to;
+    }
     text.setCaretPosition (0);
     close.onClick = [this] { setVisible (false); };
     close.setWantsKeyboardFocus (false);
