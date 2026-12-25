@@ -6,7 +6,7 @@ A sampling beat maker. Open a recording, choose a few seconds, chop it into slic
 
 ![Kizami, drum layer](docs/screenshot.png)
 
-- Windows: VST3 plug-in and standalone app (64 bit). [Download](https://github.com/bergamasuque822/Kizami/releases/latest/download/Kizami-Windows.zip).
+- Windows: VST3 plug-in and standalone app (64 bit). [Download](https://github.com/bergamasuque822/Kizami/releases/download/v0.11.0/Kizami-Windows.zip).
 - Browser and phone: [open it here](https://bergamasuque822.github.io/Kizami/web/). The source is in the `web` folder. It needs no installation and no build step.
 
 Kizami is a beta. It passes its own tests and pluginval at strictness 8, but has seen little use on real machines so far. Reports are welcome in Issues.
