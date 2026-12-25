@@ -86,13 +86,15 @@ canvas{display:block;width:100%;background:var(--display);touch-action:pan-y;use
 <header class="head">
   <div class="row bar1">
     <button class="plain" id="logo" aria-label="About Kizami"><img alt="" width="28" height="28" src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 512 512%22%3E%3Cdefs%3E%3ClinearGradient id=%22b%22 x2=%220%22 y2=%221%22%3E%3Cstop stop-color=%22%2330353d%22/%3E%3Cstop offset=%221%22 stop-color=%22%23121417%22/%3E%3C/linearGradient%3E%3CclipPath id=%22u%22%3E%3Cpath d=%22M-60-60H600V159L-60 327z%22/%3E%3C/clipPath%3E%3CclipPath id=%22l%22%3E%3Cpath d=%22M-60 572H600V185L-60 353z%22/%3E%3C/clipPath%3E%3C/defs%3E%3Crect x=%228%22 y=%228%22 width=%22496%22 height=%22496%22 rx=%22108%22 fill=%22url(%23b)%22/%3E%3Cg transform=%22translate(16 -4.0)%22%3E%3Cg clip-path=%22url(%23u)%22 fill=%22%23e2b04a%22%3E%3Crect x=%2270%22 y=%22158%22 width=%2260%22 height=%22196%22 rx=%2212%22/%3E%3Crect x=%22148%22 y=%22116%22 width=%2260%22 height=%22280%22 rx=%2212%22/%3E%3Crect x=%22226%22 y=%2280%22 width=%2260%22 height=%22352%22 rx=%2212%22/%3E%3Crect x=%22304%22 y=%22124%22 width=%2260%22 height=%22264%22 rx=%2212%22/%3E%3Crect x=%22382%22 y=%22161%22 width=%2260%22 height=%22190%22 rx=%2212%22/%3E%3C/g%3E%3C/g%3E%3Cg transform=%22translate(-16 4.0)%22%3E%3Cg clip-path=%22url(%23l)%22 fill=%22%23e9e6df%22%3E%3Crect x=%2270%22 y=%22158%22 width=%2260%22 height=%22196%22 rx=%2212%22/%3E%3Crect x=%22148%22 y=%22116%22 width=%2260%22 height=%22280%22 rx=%2212%22/%3E%3Crect x=%22226%22 y=%2280%22 width=%2260%22 height=%22352%22 rx=%2212%22/%3E%3Crect x=%22304%22 y=%22124%22 width=%2260%22 height=%22264%22 rx=%2212%22/%3E%3Crect x=%22382%22 y=%22161%22 width=%2260%22 height=%22190%22 rx=%2212%22/%3E%3C/g%3E%3C/g%3E%3C/svg%3E"></button>
+    <span id="word" class="only">Kizami</span>
     <button id="play">Play</button>
     <input type="file" id="songFile" accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.m4a,.ogg"><label class="file" for="songFile">Open</label>
     <span id="info" class="grow dim" role="status"></span>
     <label class="row" style="padding:0;gap:4px;flex:none"><input id="bpm" type="number" inputmode="decimal" min="40" max="220" step="0.1" value="120" aria-label="Tempo"><span class="dim">BPM</span></label>
+    <button id="aboutTop" class="only">About</button>
     <button id="openExport">Export</button>
   </div>
-  <div class="row tabs"><button id="tabSample" aria-pressed="true">Sample</button><button id="tabDrums" aria-pressed="false">Drums</button><span class="grow"></span><button id="undo" class="arrow" aria-label="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4.5 10H14a5 5 0 0 1 0 10h-3"/></svg></button><button id="redo" class="arrow" aria-label="Redo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 5 5-5 5M19.500 10H10a5 5 0 0 0 0 10h3"/></svg></button><button id="mute" aria-pressed="false">MUTE</button></div>
+  <div class="row tabs"><button id="tabSample" aria-pressed="true">Sample</button><button id="tabDrums" aria-pressed="false">Drums</button><span class="grow"></span><button id="undo" class="arrow" aria-label="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4.5 10H14a5 5 0 0 1 0 10h-3"/></svg><span class="only">Undo</span></button><button id="redo" class="arrow" aria-label="Redo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 5 5-5 5M19.500 10H10a5 5 0 0 0 0 10h3"/></svg><span class="only">Redo</span></button><button id="mute" aria-pressed="false">MUTE</button></div>
 </header>
 <div class="body">
 <main id="main">
@@ -106,14 +108,15 @@ input[type=range]::-webkit-slider-thumb{appearance:none;width:10px;height:22px;m
 input[type=range]::-moz-range-thumb{width:10px;height:22px;background:var(--text);border:0;border-radius:1px}
 </style>
 <section class="source" aria-label="Sound">
+  <span id="selLabel" class="only">Select</span><span id="selInfo" class="only"></span>
   <canvas id="overview" style="height:56px" hidden aria-label="Whole recording. Drag to choose a range, pinch to zoom"></canvas>
   <div class="row" id="sampleTools">
-    <select id="slices" aria-label="Number of slices"></select><button class="plain" id="even">Even</button><button class="plain" id="snap" aria-label="Snap cuts to attacks">Snap</button>
+    <select id="slices" aria-label="Number of slices"></select><button class="plain" id="even">Even</button><button class="plain" id="snap" aria-label="Snap cuts to attacks">Snap<span class="only">&nbsp;to attacks</span></button>
     <span class="grow"></span><button class="plain" id="zoomOut" aria-label="Zoom out" hidden>&minus;</button><button class="plain" id="zoomIn" aria-label="Zoom in" hidden>+</button>
   </div>
   <div class="row" id="drumTools" hidden>
     <select id="sound" aria-label="Sound for the selected row" class="grow"></select>
-    <input type="file" id="drumFile" accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.m4a,.ogg"><label class="file" for="drumFile">Load</label>
+    <input type="file" id="drumFile" accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.m4a,.ogg"><label class="file" for="drumFile">Load<span class="only">&nbsp;sample...</span></label>
   </div>
   <canvas id="wave" style="height:88px" aria-label="Slices. Tap to hear one, drag a line to move a cut"></canvas>
   <div class="slim" id="hitTools" hidden>
@@ -143,7 +146,7 @@ input[type=range]::-moz-range-thumb{width:10px;height:22px;background:var(--text
 .gridWrap{position:relative}
 </style>
 <section class="pattern" aria-label="Pattern">
-  <div class="row edit"><select id="bars" aria-label="Bars in this layer"></select><select id="steps" aria-label="Steps per bar in this layer"></select><div id="pages" aria-label="Part of the pattern to edit"></div><span id="actions"><button class="plain" id="link" aria-pressed="false" aria-label="Link steps into one long note">Link</button><button class="plain" id="shuffle">Shuffle</button><button class="plain" id="clear">Clear</button></span></div>
+  <div class="row edit"><select id="bars" aria-label="Bars in this layer"></select><select id="steps" aria-label="Steps per bar in this layer"></select><span id="deskHint" class="only"></span><div id="pages" aria-label="Part of the pattern to edit"></div><span id="actions"><button class="plain" id="link" aria-pressed="false" aria-label="Link steps into one long note">Link</button><button class="plain" id="shuffle">Shuffle</button><button class="plain" id="clear">Clear</button></span></div>
   <div class="gridWrap"><div id="gridBox"><canvas id="grid" aria-label="Step grid. Tap to place, swipe sideways to draw. Hold a name to remove its sound"></canvas></div><div id="empty"></div></div>
 </section>
 <style>
@@ -233,6 +236,7 @@ input[type=range]::-moz-range-thumb{width:10px;height:22px;background:var(--text
   <div class="row fxhead dim"><span>HIGH PASS <b id="highOut"></b></span><span>LOW PASS <b id="lowOut"></b></span></div>
   <canvas id="filter" aria-label="Filter. Drag the left point for high pass, the right point for low pass"></canvas>
   <div class="knobs" id="knobs"></div>
+  <div id="deskSliders" hidden><label class="dim" for="deskFine">FINE TUNE</label><input type="range" id="deskFine" min="-100" max="100" step="1"><output id="deskFineOut"></output><label class="dim" for="deskOut">OUTPUT</label><input type="range" id="deskOut" min="-36" max="12" step="0.5"><output id="deskOutOut"></output></div>
 </section>
 <section class="pads" aria-label="Pads">
   <div class="row padbar"><button id="rec" aria-pressed="false">Rec</button><span class="pair" role="group" aria-label="How pads play"><button id="click" aria-pressed="true">Click</button><button id="hold" aria-pressed="false">Hold</button></span><span id="padHint" class="dim grow"></span></div>
@@ -249,6 +253,101 @@ dialog::backdrop{background:#0009}
 .form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px}
 .form label{display:grid;gap:3px;font-size:14px;color:var(--dim)}
 #save{background:var(--accent);color:var(--display);font-weight:600}
+</style>
+<style>
+/* Computer: the same places as the standalone app (980 x 761), scaled as one piece. app.js sets .desk and --u */
+.only{display:none}
+html.deskpage body{background:#121417}
+.app.desk{position:absolute;inset:0;margin:auto;display:block;max-width:none;width:calc(var(--u)*980);height:calc(var(--u)*761);background:var(--chrome);font-size:calc(var(--u)*15);line-height:1.3;overflow:hidden}
+.app.desk::before{content:"";position:absolute;left:0;top:0;right:0;height:calc(var(--u)*42);background:var(--bar)}
+.app.desk .head,.app.desk .bar1,.app.desk .tabs,.app.desk .body,.app.desk #main,.app.desk .source,.app.desk .pattern,.app.desk .edit,.app.desk #actions,.app.desk .fx,.app.desk .fxhead,.app.desk .knobs,.app.desk nav.views,.app.desk .pair,.app.desk #sampleTools:not([hidden]),.app.desk #drumTools:not([hidden]),.app.desk #hitTools:not([hidden]),.app.desk #deskSliders{display:contents!important}
+.app.desk.padsview .pads,.app.desk.padsview .padbar{display:contents!important}
+.app.desk .grow:not(select):not(#info),.app.desk #main+.rail,.app.desk #viewFx,.app.desk #empty,.app.desk #padHint,.app.desk .arrow svg,.app.desk #zoomLabel{display:none!important}
+.app.desk.padsview .gridWrap,.app.desk.padsview #bars,.app.desk.padsview #steps,.app.desk.padsview #link,.app.desk.padsview #pages{display:none!important}
+.app.desk .only{display:inline}
+.app.desk button,.app.desk select,.app.desk .file{font-size:calc(var(--u)*15)!important;padding:0 calc(var(--u)*4)!important;border-radius:calc(var(--u)*2)}
+.app.desk select{padding:0 calc(var(--u)*20) 0 calc(var(--u)*9)!important}
+.app.desk button:hover:not(:disabled),.app.desk .file:hover{filter:brightness(1.15)}
+.app.desk #logo{position:absolute!important;left:calc(var(--u)*10)!important;top:calc(var(--u)*6)!important;width:calc(var(--u)*30)!important;height:calc(var(--u)*30)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;padding:0!important;}
+.app.desk #word{position:absolute!important;left:calc(var(--u)*46)!important;top:calc(var(--u)*0)!important;width:calc(var(--u)*70)!important;height:calc(var(--u)*42)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;font-size:calc(var(--u)*20);font-weight:600;}
+.app.desk .bar1 .file{position:absolute!important;left:calc(var(--u)*118)!important;top:calc(var(--u)*8)!important;width:calc(var(--u)*62)!important;height:calc(var(--u)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #info{position:absolute!important;left:calc(var(--u)*190)!important;top:calc(var(--u)*0)!important;width:calc(var(--u)*414)!important;height:calc(var(--u)*42)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;line-height:calc(var(--u)*42);font-size:calc(var(--u)*16);color:var(--text);}
+.app.desk #aboutTop{position:absolute!important;left:calc(var(--u)*612)!important;top:calc(var(--u)*8)!important;width:calc(var(--u)*58)!important;height:calc(var(--u)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:inline-flex;}
+.app.desk #openExport{position:absolute!important;left:calc(var(--u)*676)!important;top:calc(var(--u)*8)!important;width:calc(var(--u)*70)!important;height:calc(var(--u)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk .bar1 label.row{position:absolute!important;left:calc(var(--u)*750)!important;top:calc(var(--u)*8)!important;width:calc(var(--u)*104)!important;height:calc(var(--u)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;justify-content:flex-end;}
+.app.desk #play{position:absolute!important;left:calc(var(--u)*868)!important;top:calc(var(--u)*8)!important;width:calc(var(--u)*98)!important;height:calc(var(--u)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;font-weight:500;background:var(--ctl);color:var(--text);}
+.app.desk #selLabel{position:absolute!important;left:calc(var(--u)*14)!important;top:calc(var(--u)*42)!important;width:calc(var(--u)*60)!important;height:calc(var(--u)*30)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;font-weight:600;}
+.app.desk #selInfo{position:absolute!important;left:calc(var(--u)*78)!important;top:calc(var(--u)*42)!important;width:calc(var(--u)*800)!important;height:calc(var(--u)*30)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;color:var(--dim);font-size:calc(var(--u)*14);}
+.app.desk #zoomOut{position:absolute!important;left:calc(var(--u)*910)!important;top:calc(var(--u)*45)!important;width:calc(var(--u)*26)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:inline-flex;}
+.app.desk #zoomIn{position:absolute!important;left:calc(var(--u)*940)!important;top:calc(var(--u)*45)!important;width:calc(var(--u)*26)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:inline-flex;}
+.app.desk #overview{position:absolute!important;left:calc(var(--u)*0)!important;top:calc(var(--u)*72)!important;width:calc(var(--u)*980)!important;height:calc(var(--u)*62)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #tabSample{position:absolute!important;left:calc(var(--u)*14)!important;top:calc(var(--u)*141)!important;width:calc(var(--u)*180)!important;height:calc(var(--u)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #tabDrums{position:absolute!important;left:calc(var(--u)*196)!important;top:calc(var(--u)*141)!important;width:calc(var(--u)*180)!important;height:calc(var(--u)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #viewPattern{position:absolute!important;left:calc(var(--u)*604)!important;top:calc(var(--u)*141)!important;width:calc(var(--u)*180)!important;height:calc(var(--u)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #viewPads{position:absolute!important;left:calc(var(--u)*786)!important;top:calc(var(--u)*141)!important;width:calc(var(--u)*180)!important;height:calc(var(--u)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #slices{position:absolute!important;left:calc(var(--u)*14)!important;top:calc(var(--u)*187)!important;width:calc(var(--u)*96)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #even{position:absolute!important;left:calc(var(--u)*120)!important;top:calc(var(--u)*187)!important;width:calc(var(--u)*52)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #snap{position:absolute!important;left:calc(var(--u)*176)!important;top:calc(var(--u)*187)!important;width:calc(var(--u)*112)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #sound{position:absolute!important;left:calc(var(--u)*14)!important;top:calc(var(--u)*187)!important;width:calc(var(--u)*190)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #drumTools .file{position:absolute!important;left:calc(var(--u)*212)!important;top:calc(var(--u)*187)!important;width:calc(var(--u)*112)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #shuffle{position:absolute!important;left:calc(var(--u)*628)!important;top:calc(var(--u)*187)!important;width:calc(var(--u)*68)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #undo{position:absolute!important;left:calc(var(--u)*700)!important;top:calc(var(--u)*187)!important;width:calc(var(--u)*54)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #redo{position:absolute!important;left:calc(var(--u)*758)!important;top:calc(var(--u)*187)!important;width:calc(var(--u)*54)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #clear{position:absolute!important;left:calc(var(--u)*816)!important;top:calc(var(--u)*187)!important;width:calc(var(--u)*54)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #mute{position:absolute!important;left:calc(var(--u)*888)!important;top:calc(var(--u)*187)!important;width:calc(var(--u)*78)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #wave{position:absolute!important;left:calc(var(--u)*0)!important;top:calc(var(--u)*217)!important;width:calc(var(--u)*980)!important;height:calc(var(--u)*102)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk label[for=level]{position:absolute!important;left:calc(var(--u)*724)!important;top:calc(var(--u)*245)!important;width:calc(var(--u)*40)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;}
+.app.desk #level{position:absolute!important;left:calc(var(--u)*766)!important;top:calc(var(--u)*245)!important;width:calc(var(--u)*130)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #levelOut{position:absolute!important;left:calc(var(--u)*900)!important;top:calc(var(--u)*245)!important;width:calc(var(--u)*66)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;justify-content:flex-end;}
+.app.desk label[for=tune]{position:absolute!important;left:calc(var(--u)*724)!important;top:calc(var(--u)*283)!important;width:calc(var(--u)*40)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;}
+.app.desk #tune{position:absolute!important;left:calc(var(--u)*766)!important;top:calc(var(--u)*283)!important;width:calc(var(--u)*130)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #tuneOut{position:absolute!important;left:calc(var(--u)*900)!important;top:calc(var(--u)*283)!important;width:calc(var(--u)*66)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;justify-content:flex-end;}
+.app.desk #bars{position:absolute!important;left:calc(var(--u)*14)!important;top:calc(var(--u)*324)!important;width:calc(var(--u)*96)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #steps{position:absolute!important;left:calc(var(--u)*120)!important;top:calc(var(--u)*324)!important;width:calc(var(--u)*142)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #link{position:absolute!important;left:calc(var(--u)*272)!important;top:calc(var(--u)*324)!important;width:calc(var(--u)*52)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #deskHint{position:absolute!important;left:calc(var(--u)*334)!important;top:calc(var(--u)*324)!important;width:calc(var(--u)*300)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;color:var(--dim);font-size:calc(var(--u)*14);}
+.app.desk #pages:not([hidden]){position:absolute!important;left:calc(var(--u)*640)!important;top:calc(var(--u)*324)!important;width:calc(var(--u)*326)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex;justify-content:flex-end;gap:calc(var(--u)*2);padding:0!important;}
+.app.desk #rec{position:absolute!important;left:calc(var(--u)*14)!important;top:calc(var(--u)*324)!important;width:calc(var(--u)*64)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #click{position:absolute!important;left:calc(var(--u)*86)!important;top:calc(var(--u)*324)!important;width:calc(var(--u)*58)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #hold{position:absolute!important;left:calc(var(--u)*144)!important;top:calc(var(--u)*324)!important;width:calc(var(--u)*58)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk .gridWrap{position:absolute!important;left:calc(var(--u)*0)!important;top:calc(var(--u)*353)!important;width:calc(var(--u)*980)!important;height:calc(var(--u)*236)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex;}
+.app.desk #padGrid{position:absolute!important;left:calc(var(--u)*0)!important;top:calc(var(--u)*353)!important;width:calc(var(--u)*980)!important;height:calc(var(--u)*236)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;padding:calc(var(--u)*4) calc(var(--u)*10);gap:calc(var(--u)*6);}
+.app.desk .fxhead span:first-child{position:absolute!important;left:calc(var(--u)*14)!important;top:calc(var(--u)*601)!important;width:calc(var(--u)*170)!important;height:calc(var(--u)*20)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;gap:calc(var(--u)*14);}
+.app.desk .fxhead span:last-child{position:absolute!important;left:calc(var(--u)*204)!important;top:calc(var(--u)*601)!important;width:calc(var(--u)*142)!important;height:calc(var(--u)*20)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;justify-content:space-between;}
+.app.desk #filter{position:absolute!important;left:calc(var(--u)*14)!important;top:calc(var(--u)*623)!important;width:calc(var(--u)*332)!important;height:calc(var(--u)*124)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk label[for=deskFine]{position:absolute!important;left:calc(var(--u)*806)!important;top:calc(var(--u)*601)!important;width:calc(var(--u)*160)!important;height:calc(var(--u)*20)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;}
+.app.desk #deskFine{position:absolute!important;left:calc(var(--u)*806)!important;top:calc(var(--u)*623)!important;width:calc(var(--u)*100)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #deskFineOut{position:absolute!important;left:calc(var(--u)*906)!important;top:calc(var(--u)*623)!important;width:calc(var(--u)*60)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;justify-content:flex-end;}
+.app.desk label[for=deskOut]{position:absolute!important;left:calc(var(--u)*806)!important;top:calc(var(--u)*669)!important;width:calc(var(--u)*160)!important;height:calc(var(--u)*20)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;}
+.app.desk #deskOut{position:absolute!important;left:calc(var(--u)*806)!important;top:calc(var(--u)*691)!important;width:calc(var(--u)*100)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #deskOutOut{position:absolute!important;left:calc(var(--u)*906)!important;top:calc(var(--u)*691)!important;width:calc(var(--u)*60)!important;height:calc(var(--u)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;justify-content:flex-end;}
+.app.desk .knob:nth-child(1){position:absolute!important;left:calc(var(--u)*362)!important;top:calc(var(--u)*601)!important;width:calc(var(--u)*86)!important;height:calc(var(--u)*146)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:block!important;font-size:calc(var(--u)*14)!important;}
+.app.desk .knob:nth-child(3){position:absolute!important;left:calc(var(--u)*448)!important;top:calc(var(--u)*601)!important;width:calc(var(--u)*86)!important;height:calc(var(--u)*146)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:block!important;font-size:calc(var(--u)*14)!important;}
+.app.desk .knob:nth-child(4){position:absolute!important;left:calc(var(--u)*534)!important;top:calc(var(--u)*601)!important;width:calc(var(--u)*86)!important;height:calc(var(--u)*146)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:block!important;font-size:calc(var(--u)*14)!important;}
+.app.desk .knob:nth-child(5){position:absolute!important;left:calc(var(--u)*620)!important;top:calc(var(--u)*601)!important;width:calc(var(--u)*86)!important;height:calc(var(--u)*146)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:block!important;font-size:calc(var(--u)*14)!important;}
+.app.desk .knob:nth-child(6){position:absolute!important;left:calc(var(--u)*706)!important;top:calc(var(--u)*601)!important;width:calc(var(--u)*86)!important;height:calc(var(--u)*146)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:block!important;font-size:calc(var(--u)*14)!important;}
+.app.desk .knob:nth-child(2),.app.desk .knob:nth-child(7){display:none!important}
+.app.desk .knob canvas{width:calc(var(--u)*78)!important;height:calc(var(--u)*78)!important;margin:calc(var(--u)*8) auto calc(var(--u)*5)!important}
+.app.desk .knob output{color:var(--text);font-size:calc(var(--u)*15)}
+.app.desk #sampleTools[hidden]{display:contents!important}
+.app.desk.drums #slices,.app.desk.drums #even,.app.desk.drums #snap{display:none!important}
+.app.desk.drums #wave{width:calc(var(--u)*710)!important}
+.app.desk.padsview #deskHint{left:calc(var(--u)*216)!important}
+.app.desk .fxhead,.app.desk label{font-size:calc(var(--u)*14)}
+.app.desk #bpm{font-size:calc(var(--u)*15);height:calc(var(--u)*26);width:calc(var(--u)*58);border-bottom-color:transparent}.app.desk #bpm:hover,.app.desk #bpm:focus{border-bottom-color:var(--hi)}
+.app.desk label.row .dim{font-size:calc(var(--u)*15);color:var(--text)}
+.app.desk.playing #play{background:var(--accent);color:var(--display)}
+.app.desk .tabs #tabSample,.app.desk .tabs #tabDrums,.app.desk .views button{font-size:calc(var(--u)*20)!important;font-weight:600;background:var(--ctl);color:var(--dim);border:0;border-radius:calc(var(--u)*2)}
+.app.desk .tabs button[aria-pressed=true]:not(#mute){background:var(--accent);color:var(--display)}
+.app.desk .views button[aria-pressed=true]{background:var(--text);color:var(--display)}
+.app.desk .views,.app.desk .head{background:none;border:0}
+.app.desk .tabs .arrow,.app.desk #shuffle,.app.desk #clear,.app.desk #link[aria-pressed=false],.app.desk #aboutTop,.app.desk #openExport,.app.desk .file{background:none}
+.app.desk #openExport,.app.desk #aboutTop,.app.desk .bar1 .file{background:#282b30}
+.app.desk #pages button{flex:none!important;height:100%;min-width:calc(var(--u)*32)!important;padding:0 calc(var(--u)*6)!important;border-bottom-width:2px;background:var(--ctl)}
+.app.desk #pages button[aria-pressed=true]{background:var(--hi)}
+.app.desk .gridWrap .rail{width:calc(var(--u)*14)}
+.app.desk .pad b{font-size:calc(var(--u)*15);left:calc(var(--u)*9);top:calc(var(--u)*5)}
+.app.desk input[type=range]{touch-action:none}
 </style>
 <dialog id="exporter" aria-label="Export">
   <div class="form">

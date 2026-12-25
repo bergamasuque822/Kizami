@@ -18,6 +18,8 @@ const S = {
 let song = null, clip = null, undo = [], redo = [];
 const hits = Array(K.numDrums).fill(null);              // decoded audio per drum row
 const gone = r => S.layer ? !hits[r] : S.removed[r];   // a sound the user took away
+// On a computer the page is laid out like the standalone app: 980 x 761 units, and one unit is U pixels
+let desk = false, U = 1;
 const total = (l = S.layer) => S.bars[l] * S.per[l];    // steps in one layer
 const lcm = (a, b) => { let x = a, y = b; while (y) [x, y] = [y, x % y]; return a / x * b; };
 
@@ -221,7 +223,7 @@ function shuffleDrums() {
 function fit(c) {
   const d = Math.min(3, window.devicePixelRatio || 1), w = c.clientWidth, h = c.clientHeight;
   if (c.width !== Math.round(w * d) || c.height !== Math.round(h * d)) { c.width = Math.round(w * d); c.height = Math.round(h * d); }
-  const g = c.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h); g.font = '500 13px Barlow, system-ui, sans-serif'; g.textBaseline = 'middle';
+  const g = c.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h); g.font = `500 ${13 * U}px Barlow, system-ui, sans-serif`; g.textBaseline = 'middle';
   return [g, w, h];
 }
 const rect = (g, c, x, y, w, h) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
@@ -237,7 +239,11 @@ function peaks(a, from, to, w) {
 }
 const view = { a: 0, len: 1, peaks: null, key: '', top: 1 };
 function drawOverview() {
-  if (!song || !$('overview').clientWidth) return;
+  if (!$('overview').clientWidth) return;
+  if (!song) {
+    const [g, w, h] = fit($('overview')); g.fillStyle = C.dim; g.textAlign = 'center';
+    g.fillText(clip ? 'Open the recording again to choose another part' : 'Drop a track here, or press Open', w / 2, h / 2); g.textAlign = 'left'; return;
+  }
   const [g, w, h] = fit($('overview')), key = [view.a, view.len, w].join();
   if (!view.peaks || view.key !== key) { view.peaks = peaks(song, view.a * song.rate, (view.a + view.len) * song.rate, Math.floor(w)); view.key = key; if (view.len >= song.L.length / song.rate * 0.999) view.top = Math.max(0.01, ...view.peaks); }
   const x = t => (t - view.a) / view.len * w, a = x(S.start), b = Math.max(a + 2, x(S.start + S.length));
@@ -251,12 +257,12 @@ let wavePeaks = null, waveKey = null;
 function drawWave(now) {
   const [g, w, h] = fit($('wave')); if (!w) return;
   const drums = S.layer === 1, a = drums ? hits[S.track] : clip;
-  if (!a) { const note = drums ? 'Empty. Choose a sound or load your own' : 'Open a recording to start chopping'; g.fillStyle = C.dim; g.textAlign = 'center'; g.font = '500 15px Barlow, system-ui, sans-serif'; g.fillText(note, w / 2, h / 2); g.textAlign = 'left'; return; }
+  if (!a) { const note = drums ? 'Empty. Choose a sound or load your own' : 'Open a recording to start chopping'; g.fillStyle = C.dim; g.textAlign = 'center'; g.font = `500 ${15 * U}px Barlow, system-ui, sans-serif`; g.fillText(note, w / 2, h / 2); g.textAlign = 'left'; return; }
   if (!waveKey || waveKey[0] !== a || waveKey[1] !== w) { wavePeaks = peaks(a, 0, a.L.length, Math.floor(w)); waveKey = [a, w]; }
   const norm = 1 / Math.max(0.001, ...wavePeaks), top = drums ? 4 : h < 40 ? 4 : 18, mid = top + (h - top) / 2;
   rect(g, C.line, 0, mid, w, 1);
   const bars = (c, x0, x1) => { g.fillStyle = c; for (let x = Math.floor(x0); x < x1 && x < wavePeaks.length; x++) { const v = Math.max(1, wavePeaks[x] * norm * (h - top - 8)); g.fillRect(x, mid - v / 2, 1, v); } };
-  if (drums) { bars(colour(S.track, K.numDrums), 0, w); return; }
+  if (drums) { bars(colour(S.track, K.numDrums), 0, w); if (desk) { g.fillStyle = C.dim; g.textAlign = 'right'; g.fillText((a.L.length / a.rate).toFixed(2) + ' s', w - 8, 12 * U); g.textAlign = 'left'; } return; }
   const from = now >= 0 && !S.mute[0] ? headOf(S.steps, now) : -1, lit = from < 0 ? -1 : S.steps[from];
   for (let i = 0; i < S.slices; i++) {
     const x0 = S.bounds[i] * w, x1 = S.bounds[i + 1] * w, c = S.removed[i] ? C.hi : colour(i, S.slices);
@@ -268,11 +274,12 @@ function drawWave(now) {
   }
 }
 // The grid shows one page: a bar, or part of a bar when the steps would be too small to tap
-const PAD = () => S.layer ? 82 : 32;
-const cols = () => { const room = (($('gridBox').clientWidth || $('main').clientWidth) - PAD()) / 17; let c = S.per[S.layer]; while (c > room && c % 2 === 0) c /= 2; return c; };
+const PAD = () => desk ? Math.round((S.layer ? 120 : 44) * U) : S.layer ? 82 : 32;
+const cols = () => { const room = (($('gridBox').clientWidth || $('main').clientWidth) - PAD()) / (17 * U); let c = S.per[S.layer]; while (c > room && c % 2 === 0) c /= 2; return c; };
 const rows = () => S.layer ? K.numDrums : S.slices;
 const wide = matchMedia('(orientation:landscape) and (min-width:560px)');
 const rowH = () => {                           // fill the height, and scroll only when rows would get too thin
+  if (desk) return Math.max(14 * U, Math.floor(($('gridBox').clientHeight - 1) / rows()));
   return clamp(Math.floor(($('gridBox').clientHeight - 1) / rows()), S.layer ? 21 : wide.matches ? 24 : 26, 64);
 };
 function drawGrid(now) {
@@ -441,6 +448,7 @@ const at = (c, e) => { const r = c.getBoundingClientRect(); return [e.clientX - 
   $('zoomOut').onclick = () => { const t = S.start + S.length / 2; view.a = t - view.len / 2; zoom(2, t); };
   c.onwheel = e => { if (!song) return; e.preventDefault(); const [x, , w] = at(c, e), d = e.deltaY || e.deltaX; if (e.shiftKey || Math.abs(e.deltaX) > Math.abs(e.deltaY)) { view.a = clamp(view.a + d / 500 * view.len, 0, dur() - view.len); paint(); } else zoom(Math.pow(1.0025, d), view.a + x / w * view.len); };
   c.onpointerdown = e => {
+    if (!song) { $('songFile').click(); return; }
     const [x, , w] = at(c, e); c.setPointerCapture(e.pointerId); pts.set(e.pointerId, x);
     if (pts.size === 2) { if (m && m.moved) [S.start, S.length] = [m.a, m.len]; m = null; const [p, q] = [...pts.values()]; pinch = { gap: Math.max(20, Math.abs(p - q)), len: view.len, t: view.a + (p + q) / 2 / w * view.len }; return; }
     const a = (S.start - view.a) / view.len * w, b = (S.start + S.length - view.a) / view.len * w, tol = e.pointerType === 'mouse' ? 6 : 16;
@@ -459,7 +467,7 @@ const at = (c, e) => { const r = c.getBoundingClientRect(); return [e.clientX - 
     info(); paint();
   };
   c.onpointerup = e => {
-    const [x, , w] = at(c, e); pts.delete(e.pointerId);
+    const [x, , w] = at(c, e); if (!pts.delete(e.pointerId)) return;
     if (pinch) { if (!pts.size) pinch = null; return; }
     if (!m) return;
     if (!m.moved && m.mode === 'new') { S.start = clamp(view.a + x / w * view.len, 0, dur() - S.length); m.moved = true; }
@@ -552,7 +560,7 @@ $('rec').onclick = () => { audio(); record(!recording); };
 const playMode = hold => { if (hold === holding) return; for (const v of [...voices]) release(v); holding = hold; $('hold').setAttribute('aria-pressed', hold); $('click').setAttribute('aria-pressed', !hold); padHint(); };
 $('hold').onclick = () => playMode(true);
 $('click').onclick = () => playMode(false);
-const padHint = () => { $('padHint').textContent = !padCount() ? 'Open a recording, or switch to Drums.' : recording ? 'Undo removes the take' : holding ? 'Sounds while held' : matchMedia('(pointer:fine)').matches ? 'Right-click a pad to remove its sound' : 'Long-press: remove'; };
+const padHint = () => { $('padHint').textContent = !padCount() ? 'Open a recording, or switch to Drums.' : recording ? 'Undo removes the take' : holding ? 'Sounds while held' : matchMedia('(pointer:fine)').matches ? 'Right-click a pad to remove its sound.' : 'Long-press: remove'; if (screen === 'pads') $('deskHint').textContent = $('padHint').textContent; };
 let padLayout = '';
 function buildPads() {
   if (screen !== 'pads') return;
@@ -592,7 +600,8 @@ addEventListener('keyup', e => { const k = keyed[e.code]; if (k) { delete keyed[
 const options = (el, list, text) => { el.replaceChildren(...list.map(v => new Option(text(v), v))); };
 options($('slices'), [2, 4, 6, 8, 12, 16, 24, 32], v => v + ' slices');
 options($('bars'), [1, 2, 3, 4, 6, 8], v => v + (v === 1 ? ' bar' : ' bars'));
-options($('steps'), [4, 6, 8, 12, 16, 24, 32], v => v + ' steps');
+const stepNames = () => options($('steps'), [4, 6, 8, 12, 16, 24, 32], v => v + (desk ? ' steps per bar' : ' steps'));
+stepNames();
 $('slices').onchange = e => { const n = +e.target.value; keep(); S.steps = S.steps.map(s => s < 0 ? s : clamp(Math.floor(s * n / S.slices), 0, n - 1)); S.slices = n; S.bounds = K.evenBounds(n); S.removed.fill(false); changed(); };
 $('bars').onchange = e => { setBars(+e.target.value); changed(); };
 $('steps').onchange = e => { setPer(+e.target.value); S.pages[S.layer] = 0; changed(); };
@@ -600,6 +609,7 @@ $('even').onclick = () => { keep(); S.bounds = K.evenBounds(S.slices); changed()
 $('snap').onclick = () => { keep(); S.bounds = K.snapBounds(clip, S.slices); changed(); };
 $('songFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) openSong(f); };
 $('drumFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) openHit(S.track, f); };
+for (const [id, tip] of Object.entries({ play: 'Play or stop (space bar)', openExport: 'Save the loop as WAV or MP3', even: 'Space the cuts evenly', snap: 'Move each cut to the strongest attack nearby', shuffle: 'Suggest a new pattern', undo: 'Undo (Ctrl+Z)', redo: 'Redo (Ctrl+Shift+Z)', clear: 'Empty the pattern', mute: "Silence this layer's pattern", link: 'Drag across steps to hold one long note, or click a step to join it to the one before', rec: 'Record what you play into the pattern. Undo removes the whole take', click: 'Play each sound to its end', hold: 'Play only while the pad is held down' })) $(id).title = tip;
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) S.layer && $('gridBox').contains(e.target) ? openHit(clamp(Math.floor(at($('grid'), e)[1] / rowH()), 0, K.numDrums - 1), f) : openSong(f); });
 $('sound').onchange = e => {
@@ -616,7 +626,10 @@ const slider = (id, get, set, text) => { $(id).oninput = e => { set(+e.target.va
 const sliders = [
   slider('level', () => S.drums[S.track].level, v => { S.drums[S.track].level = v; }, v => v.toFixed(1) + ' dB'),
   slider('tune', () => S.drums[S.track].tune, v => { S.drums[S.track].tune = v; }, v => signed(v, ' st')),
+  slider('deskFine', () => fx().fine, v => { fx().fine = v; }, v => signed(v, ' ct')),
+  slider('deskOut', () => fx().output, v => { fx().output = v; }, v => v.toFixed(1) + ' dB'),
 ];
+for (const [id, key] of [['deskFine', 'fine'], ['deskOut', 'output']]) $(id).ondblclick = () => { fx()[key] = fxDefaults(S.layer === 1)[key]; changed(); };
 function setLayer(n) { if (n !== S.layer) for (const v of [...voices]) release(v); S.layer = n; sync(); }
 // Sideways on a phone the buttons sit under the sound, which leaves the whole row to the bar tabs
 const sideways = matchMedia('(orientation:landscape) and (min-width:560px) and (max-height:519px)');
@@ -643,7 +656,7 @@ $('clear').onclick = () => { keep(); if (S.layer) for (const d of S.drums) d.ste
 $('undo').onclick = goBack;
 $('redo').onclick = goOn;
 addEventListener('keydown', e => { if (!(e.ctrlKey || e.metaKey) || e.altKey || /INPUT/.test(e.target.tagName) || document.querySelector('dialog[open]')) return; const k = e.key.toLowerCase(); if (k === 'z') { e.preventDefault(); e.shiftKey ? goOn() : goBack(); } });
-$('play').onclick = () => { if (wantPlay) stop(); else { audio(); wantPlay = true; render(); } $('play').textContent = wantPlay ? 'Stop' : 'Play'; paint(); };
+$('play').onclick = () => { if (wantPlay) stop(); else { audio(); wantPlay = true; render(); } $('play').textContent = wantPlay ? 'Stop' : 'Play'; $('app').classList.toggle('playing', wantPlay); paint(); };
 addEventListener('keydown', e => { if (e.code === 'Space' && !/INPUT|SELECT|BUTTON/.test(e.target.tagName) && !document.querySelector('dialog[open]')) { e.preventDefault(); $('play').click(); } });
 
 // ---- scroll bars that stay visible and can be dragged (phones hide their own) ----
@@ -659,7 +672,12 @@ const rails = [$('main'), $('gridBox')].map(box => {
 
 // ---- keeping everything in step ----
 const say = t => { $('info').textContent = t; };
-const info = () => say(clip ? S.length.toFixed(2) + ' s, ' + S.name : S.layer ? '' : 'Open a recording to chop');
+const info = () => {
+  $('selInfo').textContent = (clip ? S.length.toFixed(2) + ' s' : '') + (song ? '\u2002 Drag to select. Scroll to zoom, Shift + scroll to move.' : '');
+  if (desk) { say(clip ? S.name : ''); return; }
+  phoneInfo();
+};
+const phoneInfo = () => say(clip ? S.length.toFixed(2) + ' s, ' + S.name : S.layer ? '' : 'Open a recording to chop');
 let dirty = true, saveTimer = 0;
 const paint = () => { dirty = true; };
 function touch() { paint(); sendFx(); render(); renderPads(); clearTimeout(saveTimer); saveTimer = setTimeout(store, 600); }   // a value moved
@@ -668,7 +686,7 @@ function sync() {
   const d = S.layer === 1;
   info();
   $('app').classList.toggle('drums', d);
-  $('overview').hidden = d || !song;
+  $('overview').hidden = !desk && (d || !song);
   $('zoomIn').hidden = $('zoomOut').hidden = !song;
   $('tabSample').setAttribute('aria-pressed', !d); $('tabDrums').setAttribute('aria-pressed', d); $('mute').setAttribute('aria-pressed', S.mute[S.layer]);
   $('sampleTools').hidden = d; $('drumTools').hidden = $('hitTools').hidden = !d;
@@ -684,6 +702,7 @@ function sync() {
   const tab = $('pages').children[S.pages[S.layer]]; if (tab) $('pages').scrollLeft = tab.offsetLeft - $('pages').offsetLeft - 34;
   const empty = d ? S.drums.every(t => t.steps.every(s => s < 0)) : S.steps.every(s => s < 0);
   $('empty').textContent = empty && (d || clip) ? 'Tap the grid to place ' + (d ? 'hits' : 'slices') + ', or press Shuffle.' : '';
+  $('deskHint').textContent = screen === 'pads' ? $('padHint').textContent : empty ? (d || clip ? 'Click the grid to place ' + (d ? 'hits' : 'slices') + ', or press Shuffle.' : '') : 'Right-click a name to remove its sound.';
   buildPads(); renderPads();
   rails.forEach(f => f()); sliders.forEach(f => f()); knobs.forEach(f => f()); paint();
 }
@@ -701,6 +720,14 @@ function frame() {
   dirty = false; lastStep = now;
   requestAnimationFrame(frame);
 }
+function chooseLayout() {
+  const u = Math.min(innerWidth / 980, innerHeight / 761, 1.6), on = matchMedia('(pointer:fine)').matches && u >= 0.75, was = desk;
+  desk = on; U = on ? u : 1;
+  $('app').classList.toggle('desk', on); document.documentElement.classList.toggle('deskpage', on); $('app').style.setProperty('--u', U + 'px'); $('deskSliders').hidden = !on;
+  if (on !== was) { stepNames(); padLayout = ''; if (on && screen === 'fx') { show('pattern'); return; } }
+  sync();
+}
+addEventListener('resize', chooseLayout);
 const resized = new ResizeObserver(() => sync()); resized.observe($('gridBox')); resized.observe($('app'));
 if (document.fonts) document.fonts.ready.then(paint);
 
@@ -732,7 +759,7 @@ const about = async () => {
   $('exporter').close(); $('about').showModal();
   if (!$('aboutText').textContent) $('aboutText').textContent = await fetch('THIRD-PARTY-LICENSES.txt').then(r => r.ok ? r.text() : Promise.reject()).catch(() => 'Could not load the licence text. Kizami is under the GNU GPL v3: gnu.org/licenses/gpl-3.0.html');
 };
-$('openAbout').onclick = $('logo').onclick = about;
+$('openAbout').onclick = $('aboutTop').onclick = $('logo').onclick = about;
 $('aboutClose').onclick = () => $('about').close();
 $('exClose').onclick = () => $('exporter').close();
 for (const id of ['type', 'bits', 'kbps', 'rate', 'repeat']) $(id).onchange = exInfo;
@@ -778,6 +805,6 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) store
     while (S.drums.length < K.numDrums) { const i = S.drums.length; S.drums.push({ name: K.drumNames[i], builtIn: i, level: K.drumLevels[i], tune: 0, steps: Array(S.drums[0].steps.length).fill(-1) }); }
     clip = was.clip; if (clip) sendClip(); }
   S.drums.forEach((t, i) => t.builtIn === -2 ? setHit(i, -2, 'Empty') : t.builtIn < 0 && was && was.hits[i] ? setHit(i, -1, t.name, was.hits[i]) : setHit(i, Math.max(0, t.builtIn), K.drumNames[Math.max(0, t.builtIn)]));
-  sync(); requestAnimationFrame(frame);
+  chooseLayout(); requestAnimationFrame(frame);
 })();
 }
