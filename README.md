@@ -1,0 +1,50 @@
+# Kizami
+
+A sampling beat maker. Open a recording, choose a few seconds, chop it into slices and place them on a step grid. Add drums on a second layer with its own effects, then export the loop as WAV or MP3.
+
+![Kizami, drum layer](docs/screenshot.png)
+
+- Windows: VST3 plug-in and standalone app (64 bit). Download it from [Releases](../../releases).
+- Browser and phone: the `web` folder. It needs no installation and no build step.
+
+Kizami is a beta. It passes its own tests and pluginval at strictness 8, but has seen little use on real machines so far. Reports are welcome in Issues.
+
+## Features
+
+- 2 to 32 slices, even or snapped to attacks, with cuts you can drag
+- Separate bars and steps per bar for each layer, linked steps for long notes, random Shuffle
+- Twelve built-in drum sounds, all synthesised, or load your own
+- Playable pads that record into the pattern (Click or Hold)
+- Drive, low pass, high pass, reverb, pump and output for each layer
+- WAV (16, 24, 32 bit float) and MP3 export up to 48 kHz
+
+No recordings are included. If you release a beat, make sure you may use the recording it came from: the composition can be out of copyright while the recording is not.
+
+## Install on Windows
+
+1. Copy the `Kizami.vst3` folder to `C:\Program Files\Common Files\VST3`, or run `Kizami.exe`.
+2. The files are not code-signed, so Windows may show a warning the first time.
+
+## Build
+
+You need CMake 3.22 or later and Visual Studio 2022 with C++. JUCE 7.0.12 is downloaded for you.
+
+```
+cmake -B build
+cmake --build build --config Release
+```
+
+To run the browser version locally, serve the `web` folder: `python -m http.server -d web`.
+
+## 日本語
+
+録音を刻んでビートを作るサンプラーです。Windows の VST3 とスタンドアローン、ブラウザー版（スマホ対応）があります。
+使い方は [docs/manual.ja.txt](docs/manual.ja.txt) を見てください。
+クラシックの曲の著作権が切れていても、録音には権利が残っていることがあります。公開するビートには、許可のある録音を使ってください。
+
+## Licence
+
+GPL-3.0-or-later. See [LICENSE](LICENSE). Beats you make with Kizami are not covered by it.
+Kizami uses JUCE, the Steinberg VST 3 SDK, LAME, lamejs and Barlow. Their terms are in [Assets/Licenses.txt](Assets/Licenses.txt) and [web/licenses.txt](web/licenses.txt).
+
+VST is a registered trademark of Steinberg Media Technologies GmbH.

@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="en">
+<!-- Kizami. Copyright (C) 2026 The Kizami authors. SPDX-License-Identifier: GPL-3.0-or-later. See licenses.txt -->
+<head>
+<meta charset="utf-8">
+<title>Kizami</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 512 512%22%3E%3Cdefs%3E%3ClinearGradient id=%22b%22 x2=%220%22 y2=%221%22%3E%3Cstop stop-color=%22%2330353d%22/%3E%3Cstop offset=%221%22 stop-color=%22%23121417%22/%3E%3C/linearGradient%3E%3CclipPath id=%22u%22%3E%3Cpath d=%22M-60-60H600V159L-60 327z%22/%3E%3C/clipPath%3E%3CclipPath id=%22l%22%3E%3Cpath d=%22M-60 572H600V185L-60 353z%22/%3E%3C/clipPath%3E%3C/defs%3E%3Crect x=%228%22 y=%228%22 width=%22496%22 height=%22496%22 rx=%22108%22 fill=%22url(%23b)%22/%3E%3Cg transform=%22translate(16 -4.0)%22%3E%3Cg clip-path=%22url(%23u)%22 fill=%22%23e2b04a%22%3E%3Crect x=%2270%22 y=%22158%22 width=%2260%22 height=%22196%22 rx=%2212%22/%3E%3Crect x=%22148%22 y=%22116%22 width=%2260%22 height=%22280%22 rx=%2212%22/%3E%3Crect x=%22226%22 y=%2280%22 width=%2260%22 height=%22352%22 rx=%2212%22/%3E%3Crect x=%22304%22 y=%22124%22 width=%2260%22 height=%22264%22 rx=%2212%22/%3E%3Crect x=%22382%22 y=%22161%22 width=%2260%22 height=%22190%22 rx=%2212%22/%3E%3C/g%3E%3C/g%3E%3Cg transform=%22translate(-16 4.0)%22%3E%3Cg clip-path=%22url(%23l)%22 fill=%22%23e9e6df%22%3E%3Crect x=%2270%22 y=%22158%22 width=%2260%22 height=%22196%22 rx=%2212%22/%3E%3Crect x=%22148%22 y=%22116%22 width=%2260%22 height=%22280%22 rx=%2212%22/%3E%3Crect x=%22226%22 y=%2280%22 width=%2260%22 height=%22352%22 rx=%2212%22/%3E%3Crect x=%22304%22 y=%22124%22 width=%2260%22 height=%22264%22 rx=%2212%22/%3E%3Crect x=%22382%22 y=%22161%22 width=%2260%22 height=%22190%22 rx=%2212%22/%3E%3C/g%3E%3C/g%3E%3C/svg%3E">
+<meta name="claude:search" content="Kizami is a beat maker for phones, laid out for landscape. Open a recording, pick a few seconds, chop it into slices and place them on a step grid, then program drums on a second layer with its own effects and its own number of bars and steps. It has playable pads that record into the pattern, plays the loop and exports WAV or MP3. Dark sampler and groovebox look with waveforms, a step sequencer and a filter curve.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@500;600&display=swap">
+<style>
+:root{color-scheme:dark;--chrome:#22252a;--bar:#191b1f;--display:#0e1012;--line:#2c3036;--hi:#474d55;--ctl:#30343a;--text:#d3d6da;--dim:#9aa0a9;--accent:#e2b04a;--mute:#c0503f;--tap:40px}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--chrome);color:var(--text);font:500 15px/1.3 Barlow,system-ui,sans-serif;overflow:hidden;-webkit-tap-highlight-color:transparent}
+button,select,.file{font:inherit;color:var(--text);background:var(--ctl);border:0;border-radius:3px;height:var(--tap);padding:0 11px;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;white-space:nowrap;flex:none}
+select{appearance:none;padding-right:24px;background:var(--ctl) url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0h10L5 6z' fill='%239aa0a9'/%3E%3C/svg%3E") no-repeat right 8px center;font-size:16px}
+button:active,.file:active{filter:brightness(1.25)}
+button:disabled{opacity:.4}
+button.plain{background:none}
+:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+input[type=file]{position:absolute;opacity:0;width:1px;height:1px;pointer-events:none}
+input[type=file]:focus-visible+*{outline:2px solid var(--accent)}
+canvas{display:block;width:100%;background:var(--display);touch-action:pan-y;user-select:none;-webkit-user-select:none}
+.row{display:flex;align-items:center;gap:6px;padding:4px 10px}
+.grow{flex:1}
+.dim{color:var(--dim);font-size:14px}
+[hidden]{display:none!important}
+@media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+
+/* Portrait: two full-height views, Pattern and Effects, switched at the bottom. Landscape: see each section */
+.app{height:100dvh;display:flex;flex-direction:column;max-width:1500px;margin:auto}
+.head{background:var(--bar);flex:none}
+.body{flex:1;min-height:0;display:flex;position:relative}
+#main{flex:1;overflow-y:auto;scrollbar-width:none;overscroll-behavior:contain}
+#main::-webkit-scrollbar,#gridBox::-webkit-scrollbar{display:none}
+.rail{flex:none;width:18px;background:var(--bar);touch-action:none;position:relative;cursor:pointer}
+.rail i{position:absolute;left:4px;right:4px;border-radius:2px;background:var(--hi)}
+.rail:active i{background:var(--dim)}
+.gridWrap{display:flex}
+#gridBox{flex:1;overflow-y:auto;scrollbar-width:none;overscroll-behavior:contain}
+.views{display:none}
+.pads{display:none}
+.padsview .source,.padsview .pattern,.padsview .fx{display:none!important}
+.padsview .pads{display:flex;flex-direction:column;flex:1 1 0;min-height:0;grid-row:1/3;grid-column:1/3}
+@media (orientation:landscape) and (min-width:560px){
+  :root{--tap:34px}
+  @media (min-height:520px){:root{--tap:40px}}
+  .head{display:flex;align-items:center}
+  .head .row{padding:3px 8px}
+  .head .bar1{flex:1}
+  #main{overflow:hidden;display:grid;grid-template:minmax(0,1fr) minmax(0,1.15fr)/minmax(0,1.5fr) minmax(270px,1fr)}
+  .pattern{grid-row:1/3;grid-column:1;display:flex;flex-direction:column;border-right:1px solid #000}
+  .source{grid-column:2;grid-row:1;display:flex;flex-direction:column}
+  .fx{grid-column:2;grid-row:2;display:flex;flex-direction:column;padding-bottom:4px}
+  .source .row,.pattern .row{padding:2px 8px;gap:4px}
+  .source .plain{padding:0 6px}
+  .source #slices{padding:0 20px 0 8px}
+  .source .plain[id^=zoom]{width:26px}
+  @media (max-width:719px){.source .plain[id^=zoom]{display:none}}
+  .edit{flex-wrap:nowrap!important}
+  .edit select{padding:0 20px 0 8px}
+  .edit .plain{padding:0 6px!important}
+  .edit #pages button{min-width:30px;padding:0 5px}
+  .gridWrap{flex:1;min-height:0}
+  #gridBox{overflow-y:auto;scrollbar-width:none;overscroll-behavior:contain}
+  #overview{flex:0 1 40px;min-height:24px;height:auto!important}
+  #wave,#filter{flex:1 1 0;min-height:30px;height:0!important}
+  .drums .source{grid-row:1}
+}
+</style>
+</head>
+<body>
+<div class="app" id="app">
+<style>
+#play{background:var(--accent);color:var(--display);font-weight:600;min-width:66px}
+#info{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#bpm{font:inherit;font-size:16px;width:54px;height:var(--tap);text-align:right;color:var(--text);background:none;border:0;border-bottom:1px solid var(--hi);border-radius:0;padding:0 2px;-moz-appearance:textfield}
+#bpm::-webkit-inner-spin-button{display:none}
+.tabs button{background:none;color:var(--dim)}
+.tabs button[aria-pressed=true]{background:var(--hi);color:var(--text)}
+.tabs #mute{background:var(--ctl);color:var(--text)}
+.tabs #mute[aria-pressed=true]{background:var(--mute);color:#fff}
+</style>
+<header class="head">
+  <div class="row bar1">
+    <button class="plain" id="logo" aria-label="About Kizami"><img alt="" width="28" height="28" src="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 512 512%22%3E%3Cdefs%3E%3ClinearGradient id=%22b%22 x2=%220%22 y2=%221%22%3E%3Cstop stop-color=%22%2330353d%22/%3E%3Cstop offset=%221%22 stop-color=%22%23121417%22/%3E%3C/linearGradient%3E%3CclipPath id=%22u%22%3E%3Cpath d=%22M-60-60H600V159L-60 327z%22/%3E%3C/clipPath%3E%3CclipPath id=%22l%22%3E%3Cpath d=%22M-60 572H600V185L-60 353z%22/%3E%3C/clipPath%3E%3C/defs%3E%3Crect x=%228%22 y=%228%22 width=%22496%22 height=%22496%22 rx=%22108%22 fill=%22url(%23b)%22/%3E%3Cg transform=%22translate(16 -4.0)%22%3E%3Cg clip-path=%22url(%23u)%22 fill=%22%23e2b04a%22%3E%3Crect x=%2270%22 y=%22158%22 width=%2260%22 height=%22196%22 rx=%2212%22/%3E%3Crect x=%22148%22 y=%22116%22 width=%2260%22 height=%22280%22 rx=%2212%22/%3E%3Crect x=%22226%22 y=%2280%22 width=%2260%22 height=%22352%22 rx=%2212%22/%3E%3Crect x=%22304%22 y=%22124%22 width=%2260%22 height=%22264%22 rx=%2212%22/%3E%3Crect x=%22382%22 y=%22161%22 width=%2260%22 height=%22190%22 rx=%2212%22/%3E%3C/g%3E%3C/g%3E%3Cg transform=%22translate(-16 4.0)%22%3E%3Cg clip-path=%22url(%23l)%22 fill=%22%23e9e6df%22%3E%3Crect x=%2270%22 y=%22158%22 width=%2260%22 height=%22196%22 rx=%2212%22/%3E%3Crect x=%22148%22 y=%22116%22 width=%2260%22 height=%22280%22 rx=%2212%22/%3E%3Crect x=%22226%22 y=%2280%22 width=%2260%22 height=%22352%22 rx=%2212%22/%3E%3Crect x=%22304%22 y=%22124%22 width=%2260%22 height=%22264%22 rx=%2212%22/%3E%3Crect x=%22382%22 y=%22161%22 width=%2260%22 height=%22190%22 rx=%2212%22/%3E%3C/g%3E%3C/g%3E%3C/svg%3E"></button>
+    <button id="play">Play</button>
+    <input type="file" id="songFile" accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.m4a,.ogg"><label class="file" for="songFile">Open</label>
+    <span id="info" class="grow dim" role="status"></span>
+    <label class="row" style="padding:0;gap:4px;flex:none"><input id="bpm" type="number" inputmode="decimal" min="40" max="220" step="0.1" value="120" aria-label="Tempo"><span class="dim">BPM</span></label>
+    <button id="openExport">Export</button>
+  </div>
+  <div class="row tabs"><button id="tabSample" aria-pressed="true">Sample</button><button id="tabDrums" aria-pressed="false">Drums</button><span class="grow"></span><button id="undo" class="arrow" aria-label="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4.5 10H14a5 5 0 0 1 0 10h-3"/></svg></button><button id="redo" class="arrow" aria-label="Redo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 5 5-5 5M19.500 10H10a5 5 0 0 0 0 10h3"/></svg></button><button id="mute" aria-pressed="false">MUTE</button></div>
+</header>
+<div class="body">
+<main id="main">
+<style>
+.slim{display:grid;grid-template-columns:auto minmax(0,1fr) 54px;gap:0 10px;align-items:center;padding:4px 10px}
+.slim output{text-align:right;font-size:14px}
+input[type=range]{appearance:none;background:none;width:100%;height:32px;margin:0;touch-action:pan-y}
+input[type=range]::-webkit-slider-runnable-track{height:3px;background:var(--display)}
+input[type=range]::-moz-range-track{height:3px;background:var(--display)}
+input[type=range]::-webkit-slider-thumb{appearance:none;width:10px;height:22px;margin-top:-10px;background:var(--text);border-radius:1px}
+input[type=range]::-moz-range-thumb{width:10px;height:22px;background:var(--text);border:0;border-radius:1px}
+</style>
+<section class="source" aria-label="Sound">
+  <canvas id="overview" style="height:56px" hidden aria-label="Whole recording. Drag to choose a range, pinch to zoom"></canvas>
+  <div class="row" id="sampleTools">
+    <select id="slices" aria-label="Number of slices"></select><button class="plain" id="even">Even</button><button class="plain" id="snap" aria-label="Snap cuts to attacks">Snap</button>
+    <span class="grow"></span><button class="plain" id="zoomOut" aria-label="Zoom out" hidden>&minus;</button><button class="plain" id="zoomIn" aria-label="Zoom in" hidden>+</button>
+  </div>
+  <div class="row" id="drumTools" hidden>
+    <select id="sound" aria-label="Sound for the selected row" class="grow"></select>
+    <input type="file" id="drumFile" accept="audio/*,.wav,.aif,.aiff,.flac,.mp3,.m4a,.ogg"><label class="file" for="drumFile">Load</label>
+  </div>
+  <canvas id="wave" style="height:88px" aria-label="Slices. Tap to hear one, drag a line to move a cut"></canvas>
+  <div class="slim" id="hitTools" hidden>
+    <label class="dim" for="level">Level</label><input type="range" id="level" min="-40" max="6" step="0.5"><output id="levelOut"></output>
+    <label class="dim" for="tune">Tune</label><input type="range" id="tune" min="-24" max="24" step="1"><output id="tuneOut"></output>
+  </div>
+</section>
+<style>
+#pages{display:flex;gap:2px;overflow-x:auto;flex:1;scrollbar-width:none}
+#pages button{min-width:34px;padding:0 7px;color:var(--dim);border-bottom:2px solid transparent;border-radius:2px}
+#pages button[aria-pressed=true]{background:var(--hi);color:var(--text)}
+#pages button.now{border-bottom-color:var(--accent)}
+.edit{flex-wrap:wrap}
+.edit>span{display:flex}
+.edit .plain{padding:0 8px}
+#link[aria-pressed=true]{background:var(--accent);color:var(--display)}
+.tabs .arrow{color:var(--text);padding:0;width:var(--tap)}
+.arrow svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+#logo{padding:0 4px}
+#aboutText{white-space:pre-wrap;overflow:auto;background:var(--display);margin:10px 0;padding:10px;height:min(60dvh,520px);font:500 13px/1.45 Barlow,system-ui,sans-serif}
+#about{width:min(640px,calc(100vw - 24px))}
+@media (max-width:759px){#logo{display:none}}
+#menu{position:fixed;z-index:9;background:var(--chrome);border:1px solid var(--hi);border-radius:4px;padding:4px;display:grid;box-shadow:0 6px 20px #000a}
+#menu button{background:none;justify-content:flex-start;height:44px;max-width:260px;overflow:hidden}
+#menu button:hover{background:var(--ctl)}
+#empty{position:absolute;pointer-events:none;left:0;right:0;top:50%;text-align:center;color:var(--dim)}
+.gridWrap{position:relative}
+</style>
+<section class="pattern" aria-label="Pattern">
+  <div class="row edit"><select id="bars" aria-label="Bars in this layer"></select><select id="steps" aria-label="Steps per bar in this layer"></select><div id="pages" aria-label="Part of the pattern to edit"></div><span id="actions"><button class="plain" id="link" aria-pressed="false" aria-label="Link steps into one long note">Link</button><button class="plain" id="shuffle">Shuffle</button><button class="plain" id="clear">Clear</button></span></div>
+  <div class="gridWrap"><div id="gridBox"><canvas id="grid" aria-label="Step grid. Tap to place, swipe sideways to draw. Hold a name to remove its sound"></canvas></div><div id="empty"></div></div>
+</section>
+<style>
+.fxhead{justify-content:space-between;padding:4px 10px 2px!important;font-size:13px}
+.fxhead b{font-weight:500;color:var(--text)}
+#filter{touch-action:none;height:110px}
+.knobs{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));padding:6px 4px 2px;text-align:center}
+.knob{touch-action:none;cursor:ns-resize;user-select:none;-webkit-user-select:none;border-radius:4px;font-size:13px;line-height:1.2}
+.knob span{display:block;color:var(--dim)}
+.knob canvas{width:50px;height:50px;margin:2px auto;background:none;touch-action:none}
+@media (orientation:landscape) and (min-width:560px) and (max-height:420px){.knob canvas{width:40px;height:40px;margin:1px auto}.knobs{padding-top:3px}.knob{font-size:12px}#hitTools{grid-template-columns:auto minmax(0,1fr) 48px auto minmax(0,1fr) 44px;gap:0 6px;padding:0 8px}}
+@media (orientation:landscape) and (min-width:560px) and (max-height:320px){.knob canvas{width:32px;height:32px}.fxhead{padding-top:0!important}#main{grid-template-rows:minmax(0,1fr) minmax(0,1.05fr)}}
+@media not all and (orientation:landscape) and (min-width:560px){
+  #main{display:flex;flex-direction:column}
+  .views{display:flex;flex:none;background:var(--bar);border-top:1px solid #000}
+  .views button{flex:1;height:50px;background:none;border-radius:0;color:var(--dim);border-top:3px solid transparent;font-size:16px}
+  .views button[aria-pressed=true]{color:var(--text);background:var(--chrome);border-top-color:var(--accent)}
+  .app:not(.fxview) .fx,.app.fxview .source,.app.fxview .pattern{display:none}
+  .source{flex:none}
+  #hitTools{grid-template-columns:auto minmax(0,1fr) 50px auto minmax(0,1fr) 40px;gap:0 6px;padding:0 10px}
+  #overview{height:50px!important}
+  #wave{height:72px!important}
+  .pattern{flex:1 0 auto;display:flex;flex-direction:column}
+  .edit{padding-bottom:2px}
+  .edit select{flex:1 1 72px;padding-left:9px}
+  .edit>span{order:1}
+  @media (max-width:379px){.edit{gap:3px;padding-left:8px;padding-right:8px}.edit select{padding:0 18px 0 7px;background-position:right 6px center;font-size:15px}.edit .plain{padding:0 6px}}
+  #pages{order:2;flex:1 0 100%;gap:3px;padding:4px 0 2px}
+  #pages button{flex:1 0 40px;height:44px;font-size:17px;border-bottom-width:3px;background:var(--ctl)}
+  .gridWrap{flex:1 1 0;min-height:212px}
+  .fx{flex:1 0 auto;display:flex;flex-direction:column}
+  .fxhead{font-size:15px!important;padding:8px 14px 6px!important}
+  #filter{flex:1 1 0;min-height:110px;height:0}
+  .knobs{grid-template-columns:repeat(8,minmax(0,1fr));gap:18px 0;padding:18px 4px 16px}
+  .knob{grid-column:span 2}
+  .knob:nth-child(5){grid-column:2/span 2}
+  .knob{font-size:16px}
+  @media (max-height:640px){#overview{height:38px!important}#wave{height:54px!important}#pages button{height:40px}.views button{height:44px}.knobs{gap:8px 0;padding:10px 6px 8px}#filter{min-height:90px}.gridWrap{min-height:210px}}
+  .knob canvas{width:min(22.5vw,15vh,112px);height:min(22.5vw,15vh,112px);margin:4px auto}
+}
+.padbar button{background:var(--ctl)}
+#rec[aria-pressed=true]{background:var(--mute);color:#fff}
+.pair{display:flex;background:var(--ctl);border-radius:3px}
+.pair button{color:var(--dim)}
+.pair button[aria-pressed=true]{background:var(--accent);color:var(--display)}
+#rec::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--mute);margin-right:7px}
+#rec[aria-pressed=true]::before{background:#fff}
+#padHint{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#padGrid{flex:1;min-height:0;display:grid;gap:6px;padding:4px 8px 8px}
+.pad{height:auto;min-height:0;position:relative;overflow:hidden;padding:0;background:#17191d;border:1px solid var(--line);border-left:4px solid var(--c);border-radius:4px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
+.pad canvas{position:absolute;inset:0;height:100%;background:none;opacity:.55;pointer-events:none;touch-action:none}
+.pad b{position:absolute;left:8px;top:6px;font-weight:600;font-size:16px;max-width:calc(100% - 14px);overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.pad.now{background:color-mix(in srgb,var(--c) 26%,#17191d)}
+.pad.hit{background:color-mix(in srgb,var(--c) 70%,#17191d);filter:none}
+.pad:disabled{opacity:.3}
+.pad.off b{color:var(--dim)}
+.pad.off{background:none}
+@media (orientation:landscape) and (min-width:560px) and (min-height:520px){#viewFx{display:none}}
+@media (orientation:landscape) and (min-width:560px){
+  .app{display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) auto}
+  .head{grid-column:1/3}
+  .views{display:flex;flex-direction:column;width:70px;background:var(--bar);border-left:1px solid #000}
+  .views button{flex:1;height:auto;padding:0;background:none;border-radius:0;color:var(--dim);border-right:3px solid transparent;font-size:15px}
+  .views button[aria-pressed=true]{color:var(--text);background:var(--chrome);border-right-color:var(--accent)}
+}
+/* Phone held sideways: the same views, switched at the right edge. Taller screens show both at once */
+@media (orientation:landscape) and (min-width:560px) and (max-height:519px){
+  .app:not(.fxview) .fx,.app.fxview .source,.app.fxview .pattern{display:none}
+  .app .source{grid-row:1/3}
+  #actions{display:flex;flex:none;padding:3px 8px;gap:4px}
+  #actions button{flex:1;background:var(--ctl)}
+  #actions #link[aria-pressed=true]{background:var(--accent)}
+  .edit #pages button{flex:1 0 27px;min-width:27px;padding:0 2px;background:var(--ctl)}
+  .edit #pages button[aria-pressed=true]{background:var(--hi)}
+  .source #overview{flex:0 1 54px}
+  .source #hitTools{grid-template-columns:auto minmax(0,1fr) 54px;padding:4px 10px}
+  .app .fx{grid-row:1/3;grid-column:1/3;display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) minmax(0,1.5fr);padding:0}
+  .fx .fxhead{font-size:14px;padding:8px 12px 6px!important}
+  .fx #filter{height:100%!important;min-height:0}
+  .fx .knobs{grid-column:2;grid-row:1/3;grid-template-columns:repeat(8,minmax(0,1fr));align-content:space-evenly;padding:0 4px}
+  .fx .knob{font-size:15px;grid-column:span 2}
+  .fx .knob:nth-child(5){grid-column:2/span 2}
+  .fx .knob canvas{width:min(calc((100dvh - 146px)/2),12.6vw,112px);height:min(calc((100dvh - 146px)/2),12.6vw,112px);margin:3px auto}
+}
+</style>
+<section class="fx" aria-label="Effects for this layer">
+  <div class="row fxhead dim"><span>HIGH PASS <b id="highOut"></b></span><span>LOW PASS <b id="lowOut"></b></span></div>
+  <canvas id="filter" aria-label="Filter. Drag the left point for high pass, the right point for low pass"></canvas>
+  <div class="knobs" id="knobs"></div>
+</section>
+<section class="pads" aria-label="Pads">
+  <div class="row padbar"><button id="rec" aria-pressed="false">Rec</button><span class="pair" role="group" aria-label="How pads play"><button id="click" aria-pressed="true">Click</button><button id="hold" aria-pressed="false">Hold</button></span><span id="padHint" class="dim grow"></span></div>
+  <div id="padGrid"></div>
+</section>
+</main>
+</div>
+<nav class="views" aria-label="View"><button id="viewPattern" aria-pressed="true">Pattern</button><button id="viewPads" aria-pressed="false">Pads</button><button id="viewFx" aria-pressed="false">Effects</button></nav>
+</div>
+
+<style>
+dialog{border:1px solid var(--hi);background:var(--chrome);color:var(--text);padding:14px 16px;width:min(400px,calc(100vw - 24px));max-height:calc(100dvh - 12px);overflow:auto;border-radius:3px}
+dialog::backdrop{background:#0009}
+.form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px}
+.form label{display:grid;gap:3px;font-size:14px;color:var(--dim)}
+#save{background:var(--accent);color:var(--display);font-weight:600}
+</style>
+<dialog id="exporter" aria-label="Export">
+  <div class="form">
+    <label>Format<select id="type"><option>WAV</option><option>MP3</option></select></label>
+    <label id="bitsBox">Bit depth<select id="bits"><option value="16">16 bit</option><option value="24" selected>24 bit</option><option value="32">32 bit float</option></select></label>
+    <label id="kbpsBox" hidden>Bitrate<select id="kbps"><option value="128">128 kbps</option><option value="192">192 kbps</option><option value="256">256 kbps</option><option value="320" selected>320 kbps</option></select></label>
+    <label>Sample rate<select id="rate"><option value="44100">44.1 kHz</option><option value="48000" selected>48 kHz</option></select></label>
+    <label>Repeat<select id="repeat"><option value="1">Once</option><option value="2">2 times</option><option value="4">4 times</option><option value="8">8 times</option><option value="16">16 times</option><option value="32">32 times</option></select></label>
+  </div>
+  <p class="dim" id="exInfo" style="margin:10px 0 2px"></p>
+  <p id="exStatus" role="status" style="margin:0 0 8px;min-height:20px"></p>
+  <div style="display:flex;justify-content:flex-end;gap:8px"><button class="plain" id="openAbout" style="margin-right:auto;padding-left:0">About</button><button class="plain" id="exClose">Close</button><button id="save">Render</button></div>
+</dialog>
+<dialog id="about" aria-label="About Kizami">
+  <div><b style="font-weight:600">Kizami 0.11.0</b> <span class="dim">Free software, GPL v3. No warranty.</span></div>
+  <div id="aboutText" tabindex="0"></div>
+  <div style="display:flex;justify-content:flex-end"><button id="aboutClose">Close</button></div>
+</dialog>
+<div id="menu" role="menu" hidden></div>
+<script src="engine.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
