@@ -44,7 +44,7 @@ Link     マス目どうしをつないで、1つの長い音にする（Sample 
 Pads     Pattern の隣の Pads を押すと、マス目がパッドに変わる
          Click は叩くと最後まで、Hold は押している間だけ鳴る（どちらか片方）
          Rec は、再生しながら叩いた音をいちばん近いマスに書き込む。MIDI で弾いた音も入る
-         Hold のときは、押していた長さがそのまま長い音になる。Undo で録音ぶんを消せる
+         Hold のときは、押していた長さが長い音になる（離したときにかかっていたマスまで伸びる）。Undo で録音ぶんを消せる
          スタンドアローン版はキーボードでも叩ける（1234 / QWER / ASDF / ZXCV、Drums は 1～0）
 消す     音の名前（パターンの左端）かパッドを右クリックして Remove を選ぶ
          打ち込んだマス目は残るので、別の音を入れればそのまま使える
@@ -85,7 +85,7 @@ Visual Studio 2022（C++）と CMake を入れ、「ソースコード」フォ�
 Kizami は GNU General Public License v3（またはそれ以降の版）で公開する自由ソフトウェアです。無保証です。
 使うのも、配るのも、改造するのも自由です。改造したものを配るときは、同じ条件でソースも公開してください。
 Kizami で作った曲には、このライセンスはかかりません。
-全文は LICENSE.txt、使っているソフトの一覧と条件は Licenses.txt にあります。画面の About からも読めます。
+全文は LICENSE.txt、使っているソフトの一覧と条件は THIRD-PARTY-LICENSES.txt にあります。画面の About からも読めます。
 JUCE 7.0.12、Steinberg VST 3 SDK、LAME 3.100（MP3 の変換）、Barlow（文字）などを使っています。
 ブラウザー版のソースは「ソースコード」の中の「web」にあります。
 VST is a registered trademark of Steinberg Media Technologies GmbH.

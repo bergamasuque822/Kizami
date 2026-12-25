@@ -35,7 +35,7 @@ if(NOT MSVC)
     target_compile_options(KizamiLame PRIVATE -w)
 endif()
 
-juce_add_binary_data(KizamiFonts SOURCES Fonts/Barlow-Medium.ttf Fonts/Barlow-SemiBold.ttf Assets/icon-512.png Assets/Licenses.txt)
+juce_add_binary_data(KizamiFonts SOURCES Fonts/Barlow-Medium.ttf Fonts/Barlow-SemiBold.ttf Assets/icon-512.png Assets/THIRD-PARTY-LICENSES.txt)
 
 juce_add_plugin(Kizami
     PRODUCT_NAME "Kizami"

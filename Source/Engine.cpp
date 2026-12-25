@@ -551,7 +551,10 @@ void Engine::endTake (bool drum, int row, double ppq, const Transport& t)
     if (was.step < 0 || ! holdMode.load()) return;
     const int perBar = juce::jlimit (1, maxStepsPerBar, drum ? drumStepsPerBar.load() : stepsPerBar.load());
     const int total = perBar * juce::jlimit (1, maxBars, drum ? drumBars.load() : bars.load());
-    const int cells = (int) std::llround ((ppq - was.ppq) / (t.barLength / perBar));
+    // 離したときにかかっているマスまで伸ばす。指は次の拍より少し早く離れるので、四捨五入だと短くなりやすい。
+    // マスの頭から 1/4 までの離し遅れは数えない
+    const double pos = (double) (juce::int64) std::llround (t.barStart / t.barLength) * perBar + (ppq - t.barStart) / (t.barLength / perBar);
+    const int cells = (int) std::ceil (pos - (double) was.abs - 0.25);
     const bool still = drum ? drumSteps[(size_t) row][(size_t) was.step].load() == 1 : steps[(size_t) was.step].load() == row;
     if (cells < 2 || ! still) return;
     for (int k = was.step + 1; k < juce::jmin (total, was.step + cells); ++k)

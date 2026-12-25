@@ -45,6 +45,6 @@ To run the browser version locally, serve the `web` folder: `python -m http.serv
 ## Licence
 
 GPL-3.0-or-later. See [LICENSE](LICENSE). Beats you make with Kizami are not covered by it.
-Kizami uses JUCE, the Steinberg VST 3 SDK, LAME, lamejs and Barlow. Their terms are in [Assets/Licenses.txt](Assets/Licenses.txt) and [web/licenses.txt](web/licenses.txt).
+Kizami uses JUCE, the Steinberg VST 3 SDK, LAME, lamejs and Barlow. Their terms are in [Assets/THIRD-PARTY-LICENSES.txt](Assets/THIRD-PARTY-LICENSES.txt) and [web/THIRD-PARTY-LICENSES.txt](web/THIRD-PARTY-LICENSES.txt).
 
 VST is a registered trademark of Steinberg Media Technologies GmbH.

@@ -551,6 +551,14 @@ int main (int argc, char** argv)
             auto z = w.getPattern();
             check (z.steps == std::vector<int> ({ -1, -1, -1, -1, 3, -2, -2, -2, -1, -1, 5, -1, -1, -1, -1, -1 }) && z.drums[4][12] == 1 && z.drums[4][13] == -2 && z.drums[4][14] == -2 && z.drums[4][15] == -1, "hold records the length as linked steps");
 
+            // 少し早めに離しても短くならず、少し遅れて離しても伸びすぎない
+            for (auto [len, cells] : { std::pair<double, int> { 0.82, 4 }, { 0.98, 4 }, { 1.02, 4 }, { 1.12, 5 } })
+            {
+                w.clearSteps(); record (64, true, { { 1.02, false, 3, len } });
+                const auto got = w.getPattern().steps; int n = 0; for (int s : got) if (s != -1) ++n;
+                check (got[4] == 3 && n == cells, "hold for " + juce::String (len) + " beats records " + juce::String (n) + " steps");
+            }
+
             // MIDI でも録音できる
             w.clearSteps(); w.clearDrums(); w.engine.holdMode = false; h.ppq = 0; run (w, h, 1.9, 480); w.engine.recording = true; run (w, h, 0.02, 480);
             { juce::AudioBuffer<float> b (2, 4800); juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (1, 36 + 6, 1.0f), 2000); m.addEvent (juce::MidiMessage::noteOn (10, 36, 1.0f), 2000); w.processBlock (b, m); h.ppq += 0.2; }

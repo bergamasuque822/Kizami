@@ -1126,7 +1126,7 @@ AboutPanel::AboutPanel()
     text.setColour (juce::TextEditor::textColourId, cText);
     text.setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
     text.setColour (juce::TextEditor::focusedOutlineColourId, juce::Colours::transparentBlack);
-    text.setText (juce::String::fromUTF8 (BinaryData::Licenses_txt, BinaryData::Licenses_txtSize), false);
+    text.setText (juce::String::fromUTF8 (BinaryData::THIRDPARTYLICENSES_txt, BinaryData::THIRDPARTYLICENSES_txtSize), false);
     text.setCaretPosition (0);
     close.onClick = [this] { setVisible (false); };
     close.setWantsKeyboardFocus (false);

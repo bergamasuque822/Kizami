@@ -535,7 +535,8 @@ function release(v) {                          // finger up in Hold mode, or cut
   if (!voices.delete(v)) return;
   if (v.g) { v.g.gain.setTargetAtTime(0, ctx.currentTime, 0.004); v.src.stop(ctx.currentTime + 0.03); }
   if (holding && recording && playing && v.step >= 0 && v.layer === S.layer) {
-    const cells = Math.round((heardAt() - v.t) / (playing.bar / S.per[v.layer]));
+    // up to the step the finger leaves in; rounding came out short, since fingers lift a little before the beat
+    const cells = Math.ceil(stepAt(heardAt()) - Math.round(stepAt(v.t)) - 0.25);
     if (cells > 1 && cellAt(v.r, v.step) === 1) { drawLong(v.r, v.step, Math.min(total() - 1, v.step + cells - 1)); touch(); }
   }
 }
@@ -729,7 +730,7 @@ function exInfo() {
 $('openExport').onclick = () => { exInfo(); $('exporter').showModal(); };
 const about = async () => {
   $('exporter').close(); $('about').showModal();
-  if (!$('aboutText').textContent) $('aboutText').textContent = await fetch('licenses.txt').then(r => r.ok ? r.text() : Promise.reject()).catch(() => 'Could not load the licence text. Kizami is under the GNU GPL v3: gnu.org/licenses/gpl-3.0.html');
+  if (!$('aboutText').textContent) $('aboutText').textContent = await fetch('THIRD-PARTY-LICENSES.txt').then(r => r.ok ? r.text() : Promise.reject()).catch(() => 'Could not load the licence text. Kizami is under the GNU GPL v3: gnu.org/licenses/gpl-3.0.html');
 };
 $('openAbout').onclick = $('logo').onclick = about;
 $('aboutClose').onclick = () => $('about').close();
