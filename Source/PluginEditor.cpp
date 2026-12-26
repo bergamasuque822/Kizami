@@ -1711,8 +1711,8 @@ void KizamiEditor::refresh()
               : v.clip == nullptr ? juce::String()
               : juce::String (v.length, 2) + " s     Drag to select. Scroll to zoom, Shift + scroll to move.";
     body.padHint = proc.padView;
-    if (proc.padView) body.gridHint = proc.engine.recording ? "Undo removes the take" : proc.engine.holdMode ? "Sounds while held" : "Right-click a pad to remove its sound.";
-    else body.gridHint = proc.layer == 1 ? (proc.areDrumsEmpty() ? "Click the grid to place hits, or press Shuffle." : "Right-click a name to remove its sound.")
+    if (proc.padView) body.gridHint = proc.engine.recording ? "Undo removes the take" : proc.engine.holdMode ? "Sounds while held" : "";
+    else body.gridHint = proc.layer == 1 ? (proc.areDrumsEmpty() ? "Click the grid to place hits, or press Shuffle." : "")
                                     : (v.clip != nullptr && proc.isPatternEmpty() ? "Click the grid to place slices, or press Shuffle." : "");
     const bool has = v.clip != nullptr;
     even.setEnabled (has); snap.setEnabled (has);

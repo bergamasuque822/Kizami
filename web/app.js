@@ -561,7 +561,7 @@ $('rec').onclick = () => { audio(); record(!recording); };
 const playMode = hold => { if (hold === holding) return; for (const v of [...voices]) release(v); holding = hold; $('hold').setAttribute('aria-pressed', hold); $('click').setAttribute('aria-pressed', !hold); padHint(); };
 $('hold').onclick = () => playMode(true);
 $('click').onclick = () => playMode(false);
-const padHint = () => { $('padHint').textContent = !padCount() ? 'Open a recording, or switch to Drums.' : recording ? 'Undo removes the take' : holding ? 'Sounds while held' : matchMedia('(pointer:fine)').matches ? 'Right-click a pad to remove its sound.' : 'Long-press: remove'; if (screen === 'pads') $('deskHint').textContent = $('padHint').textContent; };
+const padHint = () => { $('padHint').textContent = !padCount() ? 'Open a recording, or switch to Drums.' : recording ? 'Undo removes the take' : holding ? 'Sounds while held' : ''; if (screen === 'pads') $('deskHint').textContent = $('padHint').textContent; };
 let padLayout = '';
 function buildPads() {
   if (screen !== 'pads') return;
@@ -703,7 +703,7 @@ function sync() {
   const tab = $('pages').children[S.pages[S.layer]]; if (tab) $('pages').scrollLeft = tab.offsetLeft - $('pages').offsetLeft - 34;
   const empty = d ? S.drums.every(t => t.steps.every(s => s < 0)) : S.steps.every(s => s < 0);
   $('empty').textContent = empty && (d || clip) ? 'Tap the grid to place ' + (d ? 'hits' : 'slices') + ', or press Shuffle.' : '';
-  $('deskHint').textContent = screen === 'pads' ? $('padHint').textContent : empty ? (d || clip ? 'Click the grid to place ' + (d ? 'hits' : 'slices') + ', or press Shuffle.' : '') : 'Right-click a name to remove its sound.';
+  $('deskHint').textContent = screen === 'pads' ? $('padHint').textContent : empty ? (d || clip ? 'Click the grid to place ' + (d ? 'hits' : 'slices') + ', or press Shuffle.' : '') : '';
   buildPads(); renderPads();
   rails.forEach(f => f()); sliders.forEach(f => f()); knobs.forEach(f => f()); paint();
 }
