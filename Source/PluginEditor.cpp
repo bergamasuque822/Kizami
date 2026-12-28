@@ -1533,7 +1533,7 @@ void KizamiEditor::Body::paint (juce::Graphics& g)
     g.setColour (cText);
     g.drawText ("Kizami", 46, 0, 70, 42, juce::Justification::centredLeft);
     g.setFont (fontFor (title, 16.0f));
-    g.drawText (title, 190, 0, 414, 42, juce::Justification::centredLeft, true);
+    g.drawText (title, 190, 0, 366, 42, juce::Justification::centredLeft, true);
 
     auto text = [&] (const juce::String& t, int x, int y, int w, juce::Justification j, juce::Colour c, float size = 14.0f, bool bold = false)
     {
@@ -1625,7 +1625,7 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     linkButton.setColour (juce::TextButton::textColourOnId, cDisplay);
     setup (stepsTab, "Pattern", "Place notes on the grid", [this] { setView (false, false); });
     setup (padsTab, "Pads", "Play the sounds by hand", [this] { setView (true, false); });
-    setup (xyTab, "XY", "Effects for the whole mix, played on a large pad", [this] { setView (false, true); });
+    setup (xyTab, "XY", "Effects for the whole mix, played on a large pad", [this] { setView (proc.padView, ! proc.xyView); });      // もう一度押すと、元のページに戻る
     setup (xyHold, "Hold", "Keep the effect on after you let go", [this] { proc.xyHold = ! proc.xyHold; if (! proc.xyHold) xyPad.set ("xy_on", 0.0f); updateView(); });
     setup (rec, "Rec", "Record what you play into the pattern. Undo removes the whole take", [this] { proc.setRecording (! proc.engine.recording); updateView(); });
     setup (click, "Click", "Play each sound to its end, from pads and MIDI", [this] { pads.releaseAll(); proc.engine.holdMode = false; updateView(); });
@@ -1637,7 +1637,7 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
         b->setColour (juce::TextButton::buttonOnColourId, view ? cText : cAccent);
         b->setColour (juce::TextButton::textColourOffId, cDim);
         b->setColour (juce::TextButton::textColourOnId, cDisplay);
-        if (b != &click && b != &hold && b != &xyHold) b->getProperties().set ("big", true);
+        if (b != &click && b != &hold && b != &xyHold && b != &xyTab) b->getProperties().set ("big", true);
     }
     for (int i = 0; i < numXy; ++i)
     {
@@ -1725,7 +1725,7 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
 
     body.setSize (W, H);
     open.setBounds (118, 8, 62, 26);
-    about.setBounds (612, 8, 58, 26);
+    about.setBounds (564, 8, 58, 26);
     exportButton.setBounds (676, 8, 70, 26);
     body.addChildComponent (exportPanel);         // いちばん手前に重ねる
     exportPanel.setBounds (0, 0, W, H);
@@ -1737,11 +1737,11 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     zoomIn.setBounds (940, 45, 26, 24);
     overview.setBounds (0, 72, W, 62);
     // 大きな切り替え: 左がレイヤー、右が Pattern / Pads
-    { int x = 14; for (auto* b : { &sampleTab, &sample2Tab, &bassTab, &drumTab }) { const int w = b == &sample2Tab ? 84 : 140; b->setBounds (x, 141, w, 38); x += w + 2; } }
-    sample2Tab.getProperties().set ("small", true);    // Sample の添えものなので、小さく
-    stepsTab.setBounds (604, 141, 120, 38);
-    padsTab.setBounds (726, 141, 120, 38);
-    xyTab.setBounds (848, 141, 118, 38);
+    { int x = 14; for (auto* b : { &sampleTab, &sample2Tab, &bassTab, &drumTab }) { const int w = b == &sample2Tab || b == &bassTab ? 84 : 140; b->setBounds (x, 141, w, 38); x += w + 2; } }
+    for (auto* b : { &sample2Tab, &bassTab }) b->getProperties().set ("small", true);
+    stepsTab.setBounds (604, 141, 180, 38);
+    padsTab.setBounds (786, 141, 180, 38);
+    xyTab.setBounds (628, 8, 42, 26);
     xyPad.setBounds (0, 262, W, H - 262);
     xyHold.setBounds (86, 187, 58, 24);
     slicesBox.setBounds (14, 187, 96, 24);
@@ -1883,6 +1883,7 @@ void KizamiEditor::updateView()
     muteAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.params, xy ? juce::String ("xy_mute") : KizamiProcessor::prefix[layer] + juce::String ("mute"), mute);
     stepsTab.setToggleState (steps, juce::dontSendNotification);
     padsTab.setToggleState (p, juce::dontSendNotification);
+    xyTab.setColour (juce::TextButton::textColourOffId, cText);
     xyTab.setToggleState (xy, juce::dontSendNotification);
     xyHold.setToggleState (proc.xyHold, juce::dontSendNotification);
     click.setToggleState (! proc.engine.holdMode, juce::dontSendNotification);

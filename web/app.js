@@ -798,7 +798,8 @@ const show = name => {
 };
 $('viewPattern').onclick = () => show('pattern');
 $('viewPads').onclick = () => show('pads');
-$('viewXy').onclick = () => show('xy');
+let cameFrom = 'pattern';                      // XY sits next to Export, and pressing it again goes back
+$('viewXy').onclick = () => { if (screen === 'xy') show(cameFrom); else { cameFrom = screen; show('xy'); } };
 $('viewFx').onclick = () => show('fx');
 const TABS = ['tabSample', 'tabDrums', 'tabBass', 'tabSample2'];
 TABS.forEach((id, l) => { $(id).onclick = () => { if (screen === 'xy') show('pattern'); setLayer(l); }; });

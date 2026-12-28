@@ -83,7 +83,8 @@ canvas{display:block;width:100%;background:var(--display);touch-action:pan-y;use
 #allNotes[aria-pressed=true]{background:var(--accent);color:var(--display)}
 .tabs{gap:2px}
 .tabs .layer{padding:0 8px}
-.tabs #tabSample2{font-size:12px!important;padding:0 5px;flex-grow:0!important}
+#viewXy[aria-pressed=true]{background:var(--text);color:var(--display)}
+.tabs #tabSample2,.tabs #tabBass{font-size:12px!important;padding:0 5px;flex-grow:0!important}
 .tabs #mute{margin-left:4px;padding:0 8px}
 @media (max-width:759px){.tabs button{font-size:14px}.tabs .arrow{width:34px!important}.tabs .grow{display:none}.tabs{padding:4px 6px!important}}
 @media (max-width:411px){.tabs .layer{padding:0 5px;font-size:13.5px}.tabs #mute{padding:0 6px;margin-left:2px}.tabs .arrow{width:30px!important}}
@@ -101,6 +102,7 @@ canvas{display:block;width:100%;background:var(--display);touch-action:pan-y;use
     <span id="info" class="grow dim" role="status"></span>
     <label class="row" style="padding:0;gap:4px;flex:none"><input id="bpm" type="number" inputmode="decimal" min="40" max="220" step="0.1" value="120" aria-label="Tempo"><span class="dim">BPM</span></label>
     <button id="aboutTop" class="only">About</button>
+    <button id="viewXy" aria-pressed="false">XY</button>
     <button id="openExport">Export</button>
   </div>
   <div class="row tabs"><button class="layer" id="tabSample" aria-pressed="true">Sample</button><button class="layer" id="tabSample2" aria-pressed="false">Sample2</button><button class="layer" id="tabBass" aria-pressed="false">Bass</button><button class="layer" id="tabDrums" aria-pressed="false">Drums</button><span class="grow"></span><button id="undo" class="arrow" aria-label="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4.5 10H14a5 5 0 0 1 0 10h-3"/></svg><span class="only">Undo</span></button><button id="redo" class="arrow" aria-label="Redo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 5 5-5 5M19.500 10H10a5 5 0 0 0 0 10h3"/></svg><span class="only">Redo</span></button><button id="mute" aria-pressed="false">MUTE</button></div>
@@ -185,7 +187,8 @@ input[type=range]::-moz-range-thumb{width:10px;height:22px;background:var(--text
   .edit{padding-bottom:2px}
   .edit select{flex:1 1 72px;padding-left:9px}
   .edit>span{order:1}
-  @media (max-width:379px){.edit{gap:3px;padding-left:8px;padding-right:8px}.edit select{padding:0 18px 0 7px;background-position:right 6px center;font-size:15px}.edit .plain{padding:0 6px}}
+  @media (max-width:411px){.bar1{gap:4px!important}.bar1 .row .dim{display:none}}
+@media (max-width:379px){.edit{gap:3px;padding-left:8px;padding-right:8px}.edit select{padding:0 18px 0 7px;background-position:right 6px center;font-size:15px}.edit .plain{padding:0 6px}}
   #pages{order:2;flex:1 0 100%;gap:3px;padding:4px 0 2px}
   #pages button{flex:1 0 40px;height:44px;font-size:17px;border-bottom-width:3px;background:var(--ctl)}
   .gridWrap{flex:1 1 0;min-height:212px}
@@ -275,7 +278,7 @@ input[type=range]::-moz-range-thumb{width:10px;height:22px;background:var(--text
 </section>
 </main>
 </div>
-<nav class="views" aria-label="View"><button id="viewPattern" aria-pressed="true">Pattern</button><button id="viewPads" aria-pressed="false">Pads</button><button id="viewXy" aria-pressed="false">XY</button><button id="viewFx" aria-pressed="false">Effects</button></nav>
+<nav class="views" aria-label="View"><button id="viewPattern" aria-pressed="true">Pattern</button><button id="viewPads" aria-pressed="false">Pads</button><button id="viewFx" aria-pressed="false">Effects</button></nav>
 </div>
 
 <style>
@@ -309,8 +312,8 @@ html.deskpage body{background:#121417;overflow:auto}
 .app.desk #logo{position:absolute!important;left:calc(var(--x)*10)!important;top:calc(var(--y)*6)!important;width:calc(var(--x)*30)!important;height:calc(var(--y)*30)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;padding:0!important;}
 .app.desk #word{position:absolute!important;left:calc(var(--x)*46)!important;top:calc(var(--y)*0)!important;width:calc(var(--x)*70)!important;height:calc(var(--y)*42)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;font-size:calc(var(--u)*20);font-weight:600;}
 .app.desk .bar1 .file{position:absolute!important;left:calc(var(--x)*118)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*62)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #info{position:absolute!important;left:calc(var(--x)*190)!important;top:calc(var(--y)*0)!important;width:calc(var(--x)*414)!important;height:calc(var(--y)*42)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;line-height:calc(var(--y)*42);font-size:calc(var(--u)*16);color:var(--text);}
-.app.desk #aboutTop{position:absolute!important;left:calc(var(--x)*612)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*58)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:inline-flex;}
+.app.desk #info{position:absolute!important;left:calc(var(--x)*190)!important;top:calc(var(--y)*0)!important;width:calc(var(--x)*366)!important;height:calc(var(--y)*42)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;line-height:calc(var(--y)*42);font-size:calc(var(--u)*16);color:var(--text);}
+.app.desk #aboutTop{position:absolute!important;left:calc(var(--x)*564)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*58)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:inline-flex;}
 .app.desk #openExport{position:absolute!important;left:calc(var(--x)*676)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*70)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk .bar1 label.row{position:absolute!important;left:calc(var(--x)*750)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*104)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;justify-content:flex-end;}
 .app.desk #play{position:absolute!important;left:calc(var(--x)*868)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*98)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;font-weight:500;background:var(--ctl);color:var(--text);}
@@ -321,14 +324,14 @@ html.deskpage body{background:#121417;overflow:auto}
 .app.desk #overview{position:absolute!important;left:calc(var(--x)*0)!important;top:calc(var(--y)*72)!important;width:calc(var(--x)*980)!important;height:calc(var(--y)*62)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #tabSample{position:absolute!important;left:calc(var(--x)*14)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*140)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #tabSample2{position:absolute!important;left:calc(var(--x)*156)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*84)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #tabBass{position:absolute!important;left:calc(var(--x)*242)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*140)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #tabDrums{position:absolute!important;left:calc(var(--x)*384)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*140)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #tabBass{position:absolute!important;left:calc(var(--x)*242)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*84)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #tabDrums{position:absolute!important;left:calc(var(--x)*328)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*140)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #bassSound{position:absolute!important;left:calc(var(--x)*14)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*96)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #bassKey{position:absolute!important;left:calc(var(--x)*120)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*112)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #allNotes{position:absolute!important;left:calc(var(--x)*240)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*84)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #viewPattern{position:absolute!important;left:calc(var(--x)*604)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*120)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #viewPads{position:absolute!important;left:calc(var(--x)*726)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*120)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #viewXy{position:absolute!important;left:calc(var(--x)*848)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*118)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #viewPattern{position:absolute!important;left:calc(var(--x)*604)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*180)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #viewPads{position:absolute!important;left:calc(var(--x)*786)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*180)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #viewXy{position:absolute!important;left:calc(var(--x)*628)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*42)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #xyRec{position:absolute!important;left:calc(var(--x)*14)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*64)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #xyHold{position:absolute!important;left:calc(var(--x)*86)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*58)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #xyBars{position:absolute!important;left:calc(var(--x)*152)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*92)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
@@ -395,7 +398,7 @@ html.deskpage body{background:#121417;overflow:auto}
 .app.desk .tabs .layer,.app.desk .views button{font-size:calc(var(--u)*20)!important;font-weight:600;background:var(--ctl);color:var(--dim);border:0;border-radius:calc(var(--u)*2)}
 .app.desk .tabs button[aria-pressed=true]:not(#mute){background:var(--accent);color:var(--display)}
 .app.desk .views button[aria-pressed=true]{background:var(--text);color:var(--display)}
-.app.desk .tabs #tabSample2{font-size:calc(var(--u)*15)!important}
+.app.desk .tabs #tabSample2,.app.desk .tabs #tabBass{font-size:calc(var(--u)*15)!important}
 .app.desk.xyview .xy,.app.desk .xybar,.app.desk #xyFx{display:contents!important}
 .app.desk:not(.xyview) .xy,.app.desk #xyClear{display:none!important}
 .app.desk.xyview .source,.app.desk.xyview .pattern{display:contents!important}
@@ -404,7 +407,7 @@ html.deskpage body{background:#121417;overflow:auto}
 .app.desk #xyRec,.app.desk #xyHold,.app.desk #xyFx button{background:var(--ctl)}.app.desk #xyRec[aria-pressed=true]{background:var(--mute)}.app.desk #xyHold[aria-pressed=true]{background:var(--accent)}.app.desk #xyFx button[aria-pressed=true]{background:var(--c)}
 .app.desk .views,.app.desk .head{background:none;border:0}
 .app.desk .tabs .arrow,.app.desk #shuffle,.app.desk #clear,.app.desk #link[aria-pressed=false],.app.desk #aboutTop,.app.desk #openExport,.app.desk .file{background:none}
-.app.desk #openExport,.app.desk #aboutTop,.app.desk .bar1 .file{background:#282b30}
+.app.desk #openExport,.app.desk #aboutTop,.app.desk .bar1 .file,.app.desk #viewXy[aria-pressed=false]{background:#282b30}
 .app.desk #pages button{flex:none!important;height:100%;min-width:calc(var(--x)*32)!important;padding:0 calc(var(--u)*6)!important;border-bottom-width:2px;background:var(--ctl)}
 .app.desk #pages button[aria-pressed=true]{background:var(--hi)}
 .app.desk .gridWrap .rail{width:calc(var(--x)*14)}
@@ -429,7 +432,7 @@ html.deskpage body{background:#121417;overflow:auto}
   <div style="display:flex;justify-content:flex-end"><button id="aboutClose">Close</button></div>
 </dialog>
 <div id="menu" role="menu" hidden></div>
-<script src="engine.js?v=04aa0d1e"></script>
-<script src="app.js?v=04aa0d1e"></script>
+<script src="engine.js?v=9bd3ede1"></script>
+<script src="app.js?v=9bd3ede1"></script>
 </body>
 </html>
