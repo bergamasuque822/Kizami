@@ -256,6 +256,28 @@ private:
     int layer = 0;
 };
 
+// XY ページの大きなパッド。触れている間、選んだエフェクトが全体にかかる
+class XyPad : public juce::Component
+{
+public:
+    explicit XyPad (KizamiProcessor& p) : proc (p) { setMouseCursor (juce::MouseCursor::CrosshairCursor); }
+    ~XyPad() override { release(); }
+    void tick();
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent&) override { release(); }
+    void release();
+    void set (const char* id, float value);
+private:
+    juce::Rectangle<float> area() const { return getLocalBounds().withTrimmedBottom (8).toFloat(); }
+    void follow (const juce::MouseEvent&);
+    KizamiProcessor& proc;
+    bool touching = false;
+    juce::uint32 shown = 0;
+    float playing = -1;
+};
+
 // 書き出しの設定。外側をクリックすると閉じる
 class ExportPanel : public juce::Component
 {
@@ -326,7 +348,7 @@ private:
     {
         void paint (juce::Graphics&) override;
         void paintOverChildren (juce::Graphics&) override;
-        bool dragOver = false, padHint = false;
+        bool dragOver = false, padHint = false, xy = false;
         juce::String title, hint, gridHint, high, low;
         juce::Image logo;
         int layer = 0;
@@ -349,13 +371,16 @@ private:
     BassView bassView;
     PadGrid pads;
     FilterView filter;
+    XyPad xyPad;
+    std::array<juce::TextButton, kizami::numXy> xyButtons;
+    void setView (bool pads, bool xy);
     ExportPanel exportPanel;
     AboutPanel aboutPanel;
     juce::Label bpm;
     juce::ComboBox slicesBox, barsBox, stepsBox, bassBox, keyBox;
     juce::TextButton open, about, exportButton, play, zoomIn, zoomOut, even, snap, shuffle, undo, redo, clear, mute,
                      sampleTab, sample2Tab, bassTab, drumTab, allNotes, soundButton, loadButton, linkButton,
-                     stepsTab, padsTab, rec, click, hold;
+                     stepsTab, padsTab, xyTab, rec, click, hold, xyHold;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAtt;
     std::array<Knob, 5> knobs;
     juce::Slider fine { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };

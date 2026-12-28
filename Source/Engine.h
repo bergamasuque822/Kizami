@@ -14,7 +14,7 @@ constexpr int maxSteps = maxBars * maxStepsPerBar;
 constexpr int numDrums = 10;                    // ドラムの行の数
 constexpr int numSounds = 12;                   // 内蔵音の数。先頭の numDrums 個が最初の並び
 enum Layer { sampleLayer, drumLayer, bassLayer, sample2Layer, numLayers };   // 0 と 1 は前の版からの番号
-constexpr int bassNotes = 36, bassLowest = 24;  // ベースの音域。MIDI 24 から3オクターブ
+constexpr int bassNotes = 24, bassLowest = 24;  // ベースの音域。MIDI 24 から2オクターブ
 constexpr int numBassSounds = 4;
 constexpr int rest = -1, held = -2;           // マス目の値。held = 前のマスからつながっている
 
@@ -81,8 +81,20 @@ struct LayerParams
     float volumeDb = 0;
     bool  mute = false;                           // パターンだけを止める
 };
+// ---- XY ページ。全体にかけるエフェクト ----
+enum Xy { xyFilter, xySlicer, xyLoop, xyReverb, xyDelay, xyFlanger, xyCrush, numXy };
+extern const char* const xyNames[numXy];
+struct XyPoint { int type = -1; float x = 0.5f, y = 0.5f; };      // type -1 = 触れていない
+juce::String xyDescribeX (int type, double x);     // 画面に出す値
+juce::String xyDescribeY (int type, double y);
+juce::uint32 packXy (const XyPoint&);              // 指の動きは1点を32ビットに詰めて覚える
+XyPoint unpackXy (juce::uint32);
+constexpr int motionPerBar = 96, maxMotion = maxBars * motionPerBar;
+
 struct EngineParams
 {
+    XyPoint xy;                                   // 今触れている位置 (Hold 中も)
+    bool xyMute = false;                          // 記録した動きを止める
     LayerParams sample, drums, bass, sample2;
     LayerParams& at (int l) { return l == drumLayer ? drums : l == bassLayer ? bass : l == sample2Layer ? sample2 : sample; }
     const LayerParams& at (int l) const { return const_cast<EngineParams*> (this)->at (l); }
@@ -160,6 +172,12 @@ public:
     std::array<std::atomic<float>, numDrums> drumLevelDb, drumTune;
     std::atomic<int> auditionDrum { -1 };
     std::atomic<int> shownDrums { 0 };            // 鳴っている音のビット
+
+    // ---- XY ページで記録した指の動き ----
+    std::array<std::atomic<juce::uint32>, maxMotion> motion;
+    std::atomic<int> motionBars { 1 };
+    std::atomic<juce::uint32> shownXy { 0 };      // 今かかっている位置
+    std::atomic<float> shownMotion { -1.0f };     // 記録の中の再生位置 0..1
 
     // ---- パッド ----
     void pad (int layer, int row, bool down);     // 画面スレッドから。鳴らす / 指を離す
@@ -288,5 +306,41 @@ public:                                            // 単体で試せるよう�
         Reverb reverb;
     };
     std::array<Chain, numLayers> chains;
+
+    // XY ページのエフェクト。混ぜたあとの音にかかる
+    struct Master
+    {
+        void prepare (double rate);
+        void tick (float& l, float& r, const XyPoint&, double beat, double samplesPerBeat);
+        static double lowHz (double x)         { return 18000.0 * std::pow (80.0 / 18000.0, juce::jmax (0.0, (0.5 - x) * 2.0)); }
+        static double highHz (double x)        { return 20.0 * std::pow (450.0, juce::jmax (0.0, (x - 0.5) * 2.0)); }
+        static double reverbSeconds (double x) { return 0.9 + 1.9 * (2.6 * x - 0.2); }
+        static double flangerHz (double x)     { return 0.06 * std::pow (100.0, x); }
+        static double crushHz (double x)       { return 20000.0 * std::pow (0.03, x); }
+        static double crushBits (double y)     { return 12.0 - 9.5 * y; }
+    private:
+        struct Svf2 { double a = 0, b = 0, a1 = 0, a2 = 0, a3 = 0; };
+        void begin (const XyPoint&, double beat, double samplesPerBeat);
+        static double filter (Svf2&, double in, bool high, double k);
+        double sr = 44100, gate = 0, gateStep = 0, follow = 0, x = 0.5, y = 0.5, rawX = 0.5, rawY = 0.5;
+        int now = -1, asleep = 0;
+        Svf2 svf[4];                              // 左右のローパス、左右のハイパス
+        double lpX = -1, lpY = -1, damping = 1;
+        double slice = 1, sliceCoef = 0;
+        std::vector<float> ring[2], grab[2], echo[2], comb[2];
+        int ringPos = 0, grabbed = 0, loopLength = 0;
+        juce::int64 since = 0;
+        double loopRatio = 1, loopPos = 0, join[2] {}, last[2] {}, joinCoef = 0;
+        double lfo = 0, crushPhase = 1, crushed[2] {};
+        int combPos = 0;
+        Reverb reverb;
+        double reverbX = -1;
+        int reverbQuiet = 0, echoQuiet = 0, echoPos = 0, echoTime = 0, echoOld = 0, echoZone = 0;
+        double echoFade = 1, echoBack = 0, echoLow = 0, echoHigh = 0, echoDamp[2] {}, echoCut[2] {};
+    } master;
+
+private:
+    double freeBeat = 0;                          // 止まっている間も、XY の拍は進める
+    void applyMaster (float* l, float* r, int n, const EngineParams&, const Transport&, bool rec);
 };
 }

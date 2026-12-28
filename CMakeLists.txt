@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 # SPDX-License-Identifier: GPL-3.0-or-later
 # GPL v3 で公開するので、JUCE の起動画面は表示しない (JUCE_DISPLAY_SPLASH_SCREEN=0)。
 # ソースを公開しない形で配るときは、JUCE の商用ライセンスが別に必要。
-project(Kizami VERSION 0.12.0 LANGUAGES C CXX)
+project(Kizami VERSION 0.13.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -56,6 +56,7 @@ juce_add_plugin(Kizami
 
 target_sources(Kizami PRIVATE
     Source/Engine.cpp
+    Source/MasterFx.cpp
     Source/PluginProcessor.cpp
     Source/PluginEditor.cpp)
 
@@ -82,7 +83,7 @@ option(KIZAMI_TESTS "Build the offline test program" OFF)
 if(KIZAMI_TESTS)
     juce_add_console_app(KizamiTests)
     target_sources(KizamiTests PRIVATE Tests/Main.cpp
-        Source/Engine.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp)
+        Source/Engine.cpp Source/MasterFx.cpp Source/PluginProcessor.cpp Source/PluginEditor.cpp)
     target_compile_definitions(KizamiTests PRIVATE
         JUCE_MODAL_LOOPS_PERMITTED=1 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0 JUCE_USE_MP3AUDIOFORMAT=1 JUCE_DISPLAY_SPLASH_SCREEN=0 KIZAMI_VERSION="${PROJECT_VERSION}")
     target_link_libraries(KizamiTests PRIVATE KizamiFonts KizamiLame juce::juce_audio_utils juce::juce_dsp juce::juce_dsp

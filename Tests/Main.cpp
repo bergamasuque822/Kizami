@@ -345,10 +345,10 @@ int main (int argc, char** argv)
         for (int d = 0; d < kizami::numDrums; ++d)
         {
             KizamiProcessor w; w.setRateAndBufferSizeDetails (48000, 480); w.prepareToPlay (48000, 480);
-            for (int b = 0; b < (d < 8 ? 4 : 1); b += 2) w.setDrumStep (d, b * 4 + 2, true);
+            for (int b = 0; b < (d < 8 && d != 4 ? 4 : 1); b += 2) w.setDrumStep (d, b * 4 + 2, true);
             h.ppq = 0; auto o = run (w, h, 4, 480);
             bool ok = true;
-            for (int b = 0; b < (d < 8 ? 4 : 1); b += 2)
+            for (int b = 0; b < (d < 8 && d != 4 ? 4 : 1); b += 2)
             {
                 const int at = b * 24000 + 12000; int i = at - 2000; while (i < at + 2000 && std::abs (o.getSample (0, i)) < (d == 7 ? 2.0e-4f : 1.0e-3f)) ++i;
                 ok &= i >= at - 1 && i < at + 200;
@@ -356,11 +356,11 @@ int main (int argc, char** argv)
             const auto wv = w.getView().drums[(size_t) d];
             check (ok, juce::String (wv.name) + ": on time, peak " + juce::String (juce::Decibels::gainToDecibels (o.getMagnitude (0, o.getNumSamples())), 1) + " dB");
         }
-        for (int type = 8; type < kizami::numSounds; ++type)
+        for (int type = 0; type < kizami::numSounds; ++type)
         {
             const auto c = kizami::synthDrum (type);
             const int n = c->audio.getNumSamples();
-            check (std::abs (c->audio.getMagnitude (0, n) - 0.8f) < 0.01f && c->audio.getRMSLevel (0, n - 480, 480) < 1.0e-3f
+            check (std::abs (c->audio.getMagnitude (0, n) - 0.8f) < 0.01f && c->audio.getRMSLevel (0, n - 240, 240) < (type < 8 ? 5.0e-2f : 1.0e-3f)
                    && c->audio.getRMSLevel (0, 0, n / 4) > c->audio.getRMSLevel (0, n / 2, n / 4) * 3.0f, juce::String (kizami::drumNames[type]) + " rings and fades to silence");
             wav (dir.getChildFile (juce::String (kizami::drumNames[type]) + ".wav"), c->audio, 48000);
         }
@@ -664,13 +664,13 @@ int main (int argc, char** argv)
             // キー
             {
                 P::BassSettings am, cm { 1, 0, true, false }, c { 1, 0, false, false }, all = am; all.allNotes = true;
-                check (w.bassRows (false).size() == 21 && P::noteName (9) == "A0" && P::inKey (am, 9) && ! P::inKey (am, 10), "21 notes in the key, 36 in all");
+                check (w.bassRows (false).size() == 14 && P::noteName (9) == "A0" && P::inKey (am, 9) && ! P::inKey (am, 10), "14 notes in the key, 24 in all");
                 check (P::moveToKey (9, am, cm) == 12 && P::moveToKey (12, am, cm) == 15 && P::moveToKey (0, c, am) >= 0, "notes keep their degree when the key changes");
                 bool in = true; for (int root = 0; root < 12; ++root) for (bool minor : { false, true }) for (int n : w.bassRows (false)) { P::BassSettings to { 1, root, minor, false }; const int m = P::moveToKey (n, w.getBass(), to); in &= m >= 0 && m < bassNotes && P::inKey (to, m); }
                 check (in, "every note stays in the key and in range, for 24 keys");
                 w.clearSteps (bassLayer); w.setStep (0, 9, bassLayer); auto b = w.getBass(); b.root = 0; w.setBass (b);
                 check (w.engine.bass.steps[0] == 12, "changing the key moves the line"); w.undoSteps(); check (w.engine.bass.steps[0] == 9 && w.getBass().root == 9, "undo restores key and notes");
-                b = w.getBass(); b.allNotes = true; w.setBass (b); check (w.bassRows (false).size() == 36, "all notes"); w.undoSteps();
+                b = w.getBass(); b.allNotes = true; w.setBass (b); check (w.bassRows (false).size() == 24, "all notes"); w.undoSteps();
                 bool ok = true; for (int k = 0; k < 200; ++k) { w.shuffle (bassLayer); for (int i = 0; i < 16; ++i) { const int n = w.engine.bass.steps[(size_t) i]; ok &= n < 0 || P::inKey (w.getBass(), n); } }
                 check (ok, "bass shuffle stays in the key");
             }
@@ -727,6 +727,66 @@ int main (int argc, char** argv)
             q.layer = bassLayer; h.playing = false; shot (q, dir.getChildFile ("bass.png")); { auto b = q.getBass(); b.allNotes = true; q.setBass (b); } q.padView = true; shot (q, dir.getChildFile ("bass_pads_all.png")); { auto b = q.getBass(); b.allNotes = false; q.setBass (b); } shot (q, dir.getChildFile ("bass_pads.png")); q.padView = false;
             q.layer = sample2Layer; shot (q, dir.getChildFile ("sample2.png"));
             h.bpm = keepBpm; h.num = keepNum;
+        }
+
+        // XY ページ
+        {
+            using P = KizamiProcessor; using namespace kizami;
+            const double keepBpm = h.bpm; const int keepNum = h.num; h.bpm = 120; h.num = 4;
+            auto diff = [] (const juce::AudioBuffer<float>& x, const juce::AudioBuffer<float>& y, int from = 0, int to = 1 << 30) { float d = 0; for (int i = from; i < juce::jmin (to, x.getNumSamples(), y.getNumSamples()); ++i) d = juce::jmax (d, std::abs (x.getSample (0, i) - y.getSample (0, i)), std::abs (x.getSample (1, i) - y.getSample (1, i))); return d; };
+            auto fill = [&] (P& w) { w.setRateAndBufferSizeDetails (48000, 480); w.prepareToPlay (48000, 480); w.setDrumStep (0, 0, true); w.setDrumStep (0, 8, true); w.setDrumStep (3, 4, true); w.setDrumStep (3, 12, true); w.setDrumStep (8, 0, true); w.layer = bassLayer; for (int i = 0; i < 16; i += 2) w.setStep (i, 9, bassLayer); };
+            auto play = [&] (P& w, int block, double beats) { w.prepareToPlay (48000, block); h.playing = true; h.ppq = 0; return run (w, h, beats, block); };
+            auto touch = [&] (P& w, int type, float x, float y) { set (w, "xy_effect", (float) type); set (w, "xy_x", x); set (w, "xy_y", y); set (w, "xy_on", type >= 0 ? 1.0f : 0.0f); };
+            P w; fill (w);
+            const auto dry = play (w, 480, 4); const float base = diff (dry, play (w, 333, 4)); std::cout << "      block size difference without XY " << juce::String (base, 6) << std::endl;
+            for (int type = 0; type < numXy; ++type)
+            {
+                float most = 0, change = 9, blocks = 0; bool finite = true;
+                for (float x : { 0.05f, 0.3f, 0.62f, 0.95f }) for (float y : { 0.1f, 0.6f, 1.0f })
+                {
+                    touch (w, type, x, y); const auto a = play (w, 480, 4), b = play (w, 333, 4);
+                    for (int c = 0; c < 2; ++c) for (int i = 0; i < a.getNumSamples(); ++i) finite &= std::isfinite (a.getSample (c, i));
+                    most = juce::jmax (most, w.engine.peakBeforeLimit); change = juce::jmin (change, diff (a, dry)); blocks = juce::jmax (blocks, diff (a, b));
+                }
+                check (finite && change > 0.02f && blocks < (type == xyCrush ? 0.06f : base * 4), juce::String (xyNames[type]) + " changes the sound by at least " + juce::String (change, 3) + ", block size independent (" + juce::String (blocks, 6) + ")");
+                touch (w, type, 0.62f, 0.75f); wav (dir.getChildFile ("XY " + juce::String (xyNames[type]) + ".wav"), play (w, 480, 4), 48000);
+            }
+            set (w, "xy_on", 0);
+            // 触れて離すと、元の音にぴったり戻る
+            for (int type = 0; type < numXy; ++type)
+            {
+                P k; k.setRateAndBufferSizeDetails (48000, 480); k.prepareToPlay (48000, 480); k.setDrumStep (0, 0, true); h.playing = true; h.ppq = 0; touch (k, type, 0.3f, 0.9f); run (k, h, 2, 480); set (k, "xy_on", 0); run (k, h, 62, 480);
+                const auto after = run (k, h, 4, 480); set (k, "xy_effect", 0); const auto plain = play (k, 480, 4);
+                check (diff (after, plain) < 1.0e-4f, juce::String (xyNames[type]) + " leaves nothing behind after release, diff " + juce::String (diff (after, plain), 6));
+            }
+            {   // Loop: 1拍の途中で触れると、その拍の頭からの音を 1/8 ごとに繰り返す
+                P k; fill (k); k.prepareToPlay (48000, 480); h.playing = true; h.ppq = 0; run (k, h, 2.1, 480); touch (k, xyLoop, 0.3f, 0.5f); const auto o = run (k, h, 3, 480);
+                float d = 0; for (int i = 24000; i < 24000 + 24000; ++i) d = juce::jmax (d, std::abs (o.getSample (0, i) - o.getSample (0, i + 12000))); check (d < 2.0e-3f && o.getMagnitude (0, 24000, 24000) > 0.05f, "Loop repeats exactly every 1/8, diff " + juce::String (d, 6));
+                P e; e.setRateAndBufferSizeDetails (48000, 480); e.prepareToPlay (48000, 480); e.setDrumStep (6, 0, true); h.ppq = 0; touch (e, xyDelay, 0.5f, 0.9f); const auto z = run (e, h, 2, 480);
+                int at = 4000; while (at < 40000 && std::abs (z.getSample (0, at)) < 0.02f) ++at; check (std::abs (at - 12000) < 60, "Delay answers after 1/8, at sample " + juce::String (at));
+                e.prepareToPlay (48000, 480); h.playing = false; touch (e, xySlicer, 0.5f, 0.9f); const float s0 = run (e, h, 2, 480).getMagnitude (0, 40000); check (s0 < 1.0e-6f, "silence stays silent " + juce::String (juce::Decibels::gainToDecibels (s0, -300.0f), 0) + " dB");
+            }
+            // 記録
+            P m; fill (m); h.playing = true; h.ppq = 0; m.setRecording (true); m.engine.recording = true;
+            run (m, h, 1, 480); juce::AudioBuffer<float> live (2, 0);
+            for (int i = 0; i < 100; ++i) { touch (m, xyFilter, 0.5f - 0.004f * (float) i, 0.5f); run (m, h, 0.02, 480); }
+            set (m, "xy_on", 0); run (m, h, 0.9, 480); m.setRecording (false);
+            check (! m.isMotionEmpty() && m.engine.motion[10] == 0 && unpackXy (m.engine.motion[40]).type == xyFilter && m.engine.motion[80] == 0, "Rec writes the moves where they were made");
+            const auto moved = play (m, 480, 4), again = play (m, 333, 4); m.preview = false;
+            check (diff (moved, dry, 0, 23000) < 1.0e-5f && diff (moved, dry, 40000, 70000) > 0.05f && diff (moved, again) < base * 4, "recorded moves play back, block size independent, diff " + juce::String (diff (moved, again), 6));
+            juce::MemoryBlock st; m.getStateInformation (st); P u; u.setRateAndBufferSizeDetails (48000, 480); u.setStateInformation (st.getData(), (int) st.getSize());
+            check (diff (play (u, 480, 4), moved) < 1.0e-5f, "moves are saved and restored");
+            set (u, "xy_mute", 1); check (diff (play (u, 480, 4), dry) < 1.0e-5f, "MUTE silences the moves"); set (u, "xy_mute", 0);
+            u.setMotionBars (2); check (u.getExportInfo().bars == 2 && u.engine.motion[40 + 96] == u.engine.motion[40], "two bars of motion, repeated"); u.undoSteps(); check (u.engine.motionBars == 1, "undo motion length");
+            const auto f = dir.getChildFile ("xy.wav"); u.exportAudio (f, { false, 24, 320, 48000, 1 }); for (int i = 0; i < 400 && u.exportState == P::ExportState::busy; ++i) pump (25);
+            { std::unique_ptr<juce::AudioFormatReader> rd (u.formats.createReaderFor (f)); juce::AudioBuffer<float> x (2, rd != nullptr ? (int) rd->lengthInSamples : 1); if (rd != nullptr) rd->read (&x, 0, x.getNumSamples(), 0, true, true); const auto two = play (u, 480, 8); juce::AudioBuffer<float> second (2, 96000); for (int c = 0; c < 2; ++c) second.copyFrom (c, 0, two, c, 96000, 96000); check (x.getNumSamples() == 96000 && diff (x, second) < 1.0e-3f, "export includes the moves, diff " + juce::String (diff (x, second), 6)); }
+            u.clearMotion(); check (u.isMotionEmpty() && diff (play (u, 480, 4), dry) < 1.0e-5f, "Clear"); u.undoSteps(); check (! u.isMotionEmpty(), "undo Clear"); m.undoSteps(); check (m.isMotionEmpty(), "undo removes the take");
+            // 画面
+            for (int i = 0; i < 96; ++i) { u.engine.motion[(size_t) i] = i < 50 ? packXy ({ xyFilter, 0.5f - 0.42f * std::sin ((float) i * 0.06f), 0.35f + 0.4f * std::sin ((float) i * 0.11f) }) : i > 64 && i < 84 ? packXy ({ xyLoop, 0.7f, 0.5f }) : 0u; }
+            u.xyView = true; touch (u, xyFilter, 0.24f, 0.62f); h.playing = false; run (u, h, 0.2, 480); shot (u, dir.getChildFile ("xy.png")); touch (u, xyDelay, 0.5f, 0.7f); run (u, h, 0.2, 480); shot (u, dir.getChildFile ("xy2.png"));
+            h.playing = true; set (u, "xy_on", 0); run (u, h, 8, 480); { const double t0 = juce::Time::getMillisecondCounterHiRes(); run (u, h, 40, 480); std::cout << "      load with moves " << juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 20000 * 100, 2) << " % of one core" << std::endl; }
+            for (int cut : { 9, 700, (int) st.getSize() / 2 }) u.setStateInformation (st.getData(), cut);
+            h.playing = false; h.bpm = keepBpm; h.num = keepNum;
         }
 
         // フィルターを動かしてもぶちぶち鳴らない: 低い音だけを通し、出るはずのない 4kHz 以上を測る

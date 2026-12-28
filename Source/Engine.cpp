@@ -85,10 +85,98 @@ const char* const drumNames[numSounds] = { "Kick", "Snare", "Clap", "Closed hat"
 const float drumDefaultLevels[numSounds] = { 0.0f, -4.0f, -5.0f, -13.0f, -13.0f, -6.0f, -9.0f, -15.0f,
                                                -10.0f, -13.0f, -11.0f, -11.0f };
 
-Clip::Ptr synthDrum (int type)
+// ハイハットとシンバル。金属の板は、たくさんの高さで別々に鳴り、それぞれ違う速さで消えていく。
+// 帯域を5つに分け、共鳴の束と細かいざわめきを重ねる。高い帯域ほど、遅れて広がり早く消える
+struct MetalBand { double from, to; int modes; double gain, decay, attack, noise; };
+struct Metal { double seconds, strike, grit; std::array<MetalBand, 5> bands; };
+static const Metal metals[] =                      // Closed hat, Open hat, Crash, Ride, Splash, China
+{
+    { 0.42, 0.45, 0.0, {{ { 600.0, 1800.0, 10, 0.1, 0.05, 0.0003, 0.1 }, { 1800.0, 4000.0, 22, 0.32, 0.07, 0.0003, 0.35 }, { 4000.0, 7500.0, 40, 0.8, 0.085, 0.0004, 0.7 }, { 7500.0, 11500.0, 44, 1.0, 0.08, 0.0005, 0.9 }, { 11500.0, 16500.0, 36, 0.62, 0.06, 0.0005, 0.8 } }} },
+    { 1.4, 0.35, 0.0, {{ { 600.0, 1800.0, 10, 0.12, 0.43, 0.0004, 0.1 }, { 1800.0, 4000.0, 26, 0.36, 0.45, 0.0006, 0.35 }, { 4000.0, 7500.0, 44, 0.85, 0.41, 0.001, 0.65 }, { 7500.0, 11500.0, 48, 1.0, 0.35, 0.0015, 0.85 }, { 11500.0, 16500.0, 40, 0.6, 0.32, 0.002, 0.8 } }} },
+    { 3.4, 0.4, 0.0, {{ { 190.0, 700.0, 14, 0.2, 1.3, 0.001, 0.05 }, { 700.0, 2200.0, 40, 0.55, 1.1, 0.0025, 0.2 }, { 2200.0, 5000.0, 60, 1.0, 0.9, 0.005, 0.45 }, { 5000.0, 9000.0, 64, 0.95, 0.66, 0.01, 0.7 }, { 9000.0, 16000.0, 56, 0.6, 0.42, 0.016, 0.85 } }} },
+    { 3.0, 0.62, 0.0, {{ { 330.0, 1200.0, 9, 0.24, 1.5, 0.0004, 0.03 }, { 1200.0, 3000.0, 15, 0.55, 1.2, 0.0003, 0.08 }, { 3000.0, 6500.0, 30, 0.7, 0.85, 0.0003, 0.3 }, { 6500.0, 11000.0, 38, 0.55, 0.55, 0.0005, 0.6 }, { 11000.0, 16000.0, 26, 0.28, 0.32, 0.0008, 0.8 } }} },
+    { 1.5, 0.42, 0.0, {{ { 480.0, 1300.0, 12, 0.2, 0.34, 0.0005, 0.05 }, { 1300.0, 3200.0, 28, 0.55, 0.32, 0.0012, 0.2 }, { 3200.0, 6500.0, 44, 1.0, 0.28, 0.0025, 0.45 }, { 6500.0, 11000.0, 48, 0.95, 0.23, 0.0045, 0.7 }, { 11000.0, 16500.0, 40, 0.55, 0.16, 0.006, 0.85 } }} },
+    { 2.2, 0.5, 0.45, {{ { 230.0, 800.0, 16, 0.45, 0.62, 0.0006, 0.2 }, { 800.0, 2200.0, 38, 0.95, 0.6, 0.0015, 0.5 }, { 2200.0, 5000.0, 52, 1.0, 0.5, 0.003, 0.7 }, { 5000.0, 9500.0, 52, 0.75, 0.36, 0.006, 0.85 }, { 9500.0, 16000.0, 40, 0.4, 0.24, 0.009, 0.9 } }} }
+};
+
+static Clip::Ptr synthMetal (int type)
 {
     constexpr double rate = 48000.0, tau = juce::MathConstants<double>::twoPi;
-    static const double lengths[numSounds] = { 0.6, 0.35, 0.4, 0.12, 0.55, 0.5, 0.08, 0.16, 2.2, 1.6, 0.8, 1.3 };
+    const auto& m = metals[type < 8 ? type - 3 : type - 6];
+    const int n = (int) (m.seconds * rate);
+    std::vector<double> out[2], hiss[2];
+    juce::Random rnd (1234 + type);                // 毎回同じ音になるように
+    for (int c = 0; c < 2; ++c) { out[c].assign ((size_t) n, 0.0); hiss[c].resize ((size_t) n); }
+    for (int i = 0; i < n; ++i)
+    {
+        const double a = rnd.nextDouble() * 2.0 - 1.0, b = rnd.nextDouble() * 2.0 - 1.0;
+        hiss[0][(size_t) i] = a;
+        hiss[1][(size_t) i] = 0.6 * a + 0.8 * b;   // 左右で少し違う音にして、広がりを出す
+    }
+    struct Mode { double re, im, c, s, turnC, turnS; };
+    std::vector<Mode> modes;
+    for (const auto& q : m.bands)
+    {
+        modes.clear();
+        const double each = q.gain / std::sqrt ((double) q.modes);
+        for (int k = 0; k < q.modes; ++k)
+        {
+            const double f = q.from + (q.to - q.from) * (k + rnd.nextDouble()) / q.modes;
+            const double amp = each * (0.35 + rnd.nextDouble()), at = tau * rnd.nextDouble(), side = 1.6 * (rnd.nextDouble() - 0.5);
+            const double fade = std::exp (-1.0 / (q.decay * (0.55 + 0.9 * rnd.nextDouble()) * rate));
+            modes.push_back ({ amp * std::cos (at), amp * std::sin (at), fade * std::cos (tau * f / rate), fade * std::sin (tau * f / rate), std::cos (side), std::sin (side) });
+        }
+        // ざわめき: その帯域だけを通したノイズ
+        const double mid = std::sqrt (q.from * q.to), width = q.to - q.from, k = width / mid;
+        const double g = std::tan (juce::MathConstants<double>::pi * mid / rate), a1 = 1.0 / (1.0 + g * (g + k)), a2 = g * a1, a3 = g * a2;
+        const double hissGain = q.gain * q.noise * k * std::sqrt (rate / width) * 0.98;
+        double s1[2] {}, s2[2] {};
+        for (int i = 0; i < n; ++i)
+        {
+            const double t = i / rate, body = std::exp (-t / q.decay);
+            if (body < 6.0e-4) break;
+            const double rise = 1.0 - std::exp (-t / q.attack), hit = std::exp (-t / (q.decay * 0.1));
+            double x[2] {};
+            for (auto& o : modes)
+            {
+                x[0] += o.re;
+                x[1] += o.re * o.turnC - o.im * o.turnS;
+                const double re = o.re * o.c - o.im * o.s;
+                o.im = o.re * o.s + o.im * o.c;
+                o.re = re;
+            }
+            for (int c = 0; c < 2; ++c)
+            {
+                const double v3 = hiss[c][(size_t) i] - s2[c], v1 = a1 * s1[c] + a2 * v3, v2 = s2[c] + a2 * s1[c] + a3 * v3;
+                s1[c] = 2.0 * v1 - s1[c];
+                s2[c] = 2.0 * v2 - s2[c];
+                out[c][(size_t) i] += rise * (x[c] * (1.0 - m.strike + m.strike * hit) + v1 * hissGain * ((1.0 - m.strike) * body + m.strike * hit));
+            }
+        }
+    }
+    double peak = 1.0e-9;
+    for (auto& d : out)
+        for (int i = 0; i < n; ++i)
+        {
+            auto& v = d[(size_t) i];
+            if (m.grit > 0.0) v = std::tanh (m.grit * v);
+            v *= std::min (1.0, (n - i) / (0.25 * n));
+            peak = std::max (peak, std::abs (v));
+        }
+    Clip::Ptr clip = new Clip();
+    clip->sampleRate = rate;
+    clip->hat = type == 3 || type == 4;
+    clip->audio.setSize (2, n);
+    for (int c = 0; c < 2; ++c)
+        for (int i = 0; i < n; ++i) clip->audio.setSample (c, i, (float) (out[c][(size_t) i] * 0.8 / peak));
+    return clip;
+}
+
+Clip::Ptr synthDrum (int type)
+{
+    if (type == 3 || type == 4 || type >= 8) return synthMetal (type);
+    constexpr double rate = 48000.0, tau = juce::MathConstants<double>::twoPi;
+    static const double lengths[] = { 0.6, 0.35, 0.4, 0, 0, 0.5, 0.08, 0.16 };
     const int n = (int) (lengths[type] * rate);
     std::vector<double> x ((size_t) n);
     juce::Random rnd (1234 + type);                // 毎回同じ音になるように
@@ -126,13 +214,6 @@ Clip::Ptr synthDrum (int type)
                 v = lp3 * e;
                 break;
             }
-            case 3: case 4:                        // Hats: 倍音の合わない矩形波6つ
-            {
-                double s = 0;
-                for (double f : { 317.0, 465.0, 554.0, 812.0, 1108.0, 1504.0 }) s += std::fmod (t * f * 1.35, 1.0) < 0.5 ? 1.0 : -1.0;
-                v = highpass (s / 6.0 + 0.5 * noise(), 7500.0) * std::exp (-t / (type == 3 ? 0.022 : 0.16));
-                break;
-            }
             case 5:                                // Tom
                 phase += (98.0 + 75.0 * std::exp (-t / 0.045)) / rate;
                 v = std::sin (tau * phase) * std::exp (-t / 0.14) + 0.08 * noise() * std::exp (-t / 0.006);
@@ -140,36 +221,16 @@ Clip::Ptr synthDrum (int type)
             case 6:                                // Rim
                 v = (std::sin (tau * 1720.0 * t) + 0.7 * std::sin (tau * 820.0 * t)) * std::exp (-t / 0.009) + 0.3 * noise() * std::exp (-t / 0.002);
                 break;
-            case 8: case 9: case 10: case 11:      // Cymbals: 倍音の合わない金属音 + ノイズ。余韻の長さと明るさを変える
-            {
-                static const double ratios[] = { 1.0, 1.483, 1.932, 2.546, 2.63, 3.137, 3.897, 4.21, 5.13, 6.37 };
-                static const double base[] = { 411.0, 523.0, 612.0, 283.0 };
-                double metal = 0;
-                for (double q : ratios) metal += std::fmod (t * base[type - 8] * q, 1.0) < 0.5 ? 0.1 : -0.1;
-                auto e = [t] (double d) { return std::exp (-t / d); };
-                const double in = std::min (1.0, t / 0.0015);
-                if (type == 8)       v = highpass (1.6 * metal + 0.7 * noise(), 2800.0) * (0.55 * e (0.09) + 0.45 * e (0.55)) * in;
-                else if (type == 9)
-                {
-                    double bell = 0;
-                    for (double f : { 2110.0, 3140.0, 4370.0, 5230.0, 6790.0 }) bell += 0.2 * std::sin (tau * f * t);
-                    v = 0.4 * bell * e (0.3) + highpass (metal + 0.35 * noise(), 5200.0) * (0.5 * e (0.015) + 0.3 * e (0.42));
-                }
-                else if (type == 10) v = highpass (1.5 * metal + 0.65 * noise(), 4200.0) * e (0.15) * in;
-                else                 v = std::tanh (2.2 * highpass (2.4 * metal + 0.5 * noise(), 1700.0)) * (0.6 * e (0.05) + 0.4 * e (0.3)) * in;
-                break;
-            }
             default:                               // Shaker: ゆっくり立ち上がるノイズ
                 v = highpass (noise(), 5500.0) * std::min (1.0, t / 0.018) * std::exp (-std::max (0.0, t - 0.018) / 0.035);
         }
-        x[(size_t) i] = v * std::min (1.0, (n - i) / ((type >= 8 ? 0.2 : 0.005) * rate));
+        x[(size_t) i] = v * std::min (1.0, (n - i) / (0.005 * rate));
     }
 
     double peak = 1.0e-9;
     for (auto v : x) peak = std::max (peak, std::abs (v));
     Clip::Ptr clip = new Clip();
     clip->sampleRate = rate;
-    clip->hat = type == 3 || type == 4;
     clip->audio.setSize (2, n);
     for (int i = 0; i < n; ++i)
         for (int ch = 0; ch < 2; ++ch)
@@ -209,6 +270,7 @@ Engine::Engine()
     for (int l : { (int) sampleLayer, (int) bassLayer, (int) sample2Layer }) for (auto& s : lane (l).steps) s = -1;
     for (auto& sc : scopes) for (auto& s : sc.data) s = 0.0f;
     for (auto& track : drumSteps) for (auto& s : track) s = 0;
+    for (auto& m : motion) m = 0;
     for (int i = 0; i < numDrums; ++i) { drumLevelDb[(size_t) i] = drumDefaultLevels[i]; drumTune[(size_t) i] = 0.0f; }
 }
 
@@ -221,6 +283,8 @@ void Engine::prepare (double sampleRate)
     for (auto& v : bass.voices) v = {};
     for (auto& t : drumVoices) for (auto& v : t) v = {};
     for (auto& c : chains) c.prepare (sr);
+    master.prepare (sr);
+    freeBeat = 0;
     work.setSize (2 * numLayers, 512);
     quiet.fill (0);
     wasRunning = false;
@@ -749,6 +813,40 @@ void Engine::renderDrums (float* l, float* r, int n, const LayerParams& p)
     }
 }
 
+void Engine::applyMaster (float* l, float* r, int n, const EngineParams& p, const Transport& t, bool rec)
+{
+    const double perSample = t.bpm / 60.0 / sr, samplesPerBeat = 1.0 / perSample;
+    const int total = juce::jlimit (1, maxBars, motionBars.load()) * motionPerBar;
+    const double perPoint = t.barLength / motionPerBar, start = std::llround (t.barStart / t.barLength) * (double) motionPerBar + (t.ppq - t.barStart) / perPoint;
+    auto wrap = [total] (juce::int64 i) { return (size_t) (((i % total) + total) % total); };
+
+    if (rec && p.xy.type >= 0)                    // このブロックで通る点を、今の位置で書き換える
+    {
+        const auto packed = packXy (p.xy);
+        const auto end = (juce::int64) std::floor (start + n * perSample / perPoint);
+        for (auto i = (juce::int64) std::floor (start); i <= end; ++i) motion[wrap (i)] = packed;
+        recorded = true;
+    }
+    XyPoint c = p.xy, from, to;
+    juce::int64 loaded = std::numeric_limits<juce::int64>::min();
+    const bool plays = p.xy.type < 0 && t.running && ! p.xyMute;
+    for (int i = 0; i < n; ++i)
+    {
+        if (plays)                                // 記録した動きを、点と点の間をならしながら読む
+        {
+            const double at = start + i * perSample / perPoint + 1.0e-7;
+            const auto k = (juce::int64) std::floor (at);
+            if (k != loaded) { loaded = k; from = unpackXy (motion[wrap (k)]); to = unpackXy (motion[wrap (k + 1)]); }
+            c = from;
+            if (from.type >= 0 && from.type == to.type) { const float f = (float) (at - (double) k); c.x += (to.x - from.x) * f; c.y += (to.y - from.y) * f; }
+        }
+        master.tick (l[i], r[i], c, t.running ? t.ppq + i * perSample : freeBeat + i * perSample, samplesPerBeat);
+    }
+    freeBeat = t.running ? 0.0 : freeBeat + n * perSample;
+    shownXy = packXy (c);
+    shownMotion = t.running ? (float) ((start - std::floor (start / total) * total) / total) : -1.0f;
+}
+
 void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& midi,
                       const EngineParams& p, const Transport& t)
 {
@@ -988,6 +1086,7 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
         juce::FloatVectorOperations::add (l, wl[k], n);
         juce::FloatVectorOperations::add (r, wr[k], n);
     }
+    applyMaster (l, r, n, p, t, rec);
     auto limit = [this] (float x)                  // 重なって大きくなりすぎた山だけを丸める
     {
         const float a = std::abs (x);

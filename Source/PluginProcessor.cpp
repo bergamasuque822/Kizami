@@ -52,6 +52,14 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
         add ("volume", "Output", R (-36.0f, 12.0f, 0.1f), bassOnes ? -3.0f : 0.0f);
         l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID (p + "mute", 1), n + "Mute", false));
     }
+    // XY ページ。DAW のオートメーションでも動かせる
+    juce::StringArray names;
+    for (auto* n : xyNames) names.add (n);
+    l.add (std::make_unique<juce::AudioParameterBool> (pid ("xy_on"), "XY On", false),
+           std::make_unique<juce::AudioParameterChoice> (pid ("xy_effect"), "XY Effect", names, 0),
+           std::make_unique<F> (pid ("xy_x"), "XY X", R (0.0f, 1.0f), 0.5f),
+           std::make_unique<F> (pid ("xy_y"), "XY Y", R (0.0f, 1.0f), 0.5f),
+           std::make_unique<juce::AudioParameterBool> (pid ("xy_mute"), "XY Motion Mute", false));
     return l;
 }
 
@@ -68,6 +76,7 @@ KizamiProcessor::KizamiProcessor()
         raw[(size_t) i] = { get ("pitch"), get ("fine"), get ("gate"), get ("filter"), get ("highpass"),
                             get ("pump"), get ("drive"), get ("reverb"), get ("volume"), get ("mute") };
     }
+    rawXy = { params.getRawParameterValue ("xy_on"), params.getRawParameterValue ("xy_effect"), params.getRawParameterValue ("xy_x"), params.getRawParameterValue ("xy_y"), params.getRawParameterValue ("xy_mute") };
     for (int i = 0; i < numDrums; ++i) drums[(size_t) i] = { drumNames[i], i, synthDrum (i) };
     rebuildDrums();
     for (auto& m : sources) fillEven (m);
@@ -102,6 +111,8 @@ EngineParams KizamiProcessor::readParams() const
         l->pump = *q.pump;    l->drive = *q.drive; l->reverb = *q.reverb; l->volumeDb = *q.vol;
         l->mute = *q.mute > 0.5f;                  // MIDI で弾く音は止めない
     }
+    p.xy = { *rawXy.on > 0.5f ? juce::roundToInt (rawXy.type->load()) : -1, *rawXy.x, *rawXy.y };
+    p.xyMute = *rawXy.mute > 0.5f;
     return p;
 }
 
@@ -197,6 +208,30 @@ void KizamiProcessor::setRecording (bool on)
     }
     engine.recording = on;
     dirty = true;
+}
+
+void KizamiProcessor::setMotionBars (int n)
+{
+    if (n == engine.motionBars) return;
+    pushUndo();
+    auto p = getPattern();
+    const auto old = p.motion;
+    p.motion.resize ((size_t) (juce::jlimit (1, maxBars, n) * motionPerBar));
+    for (size_t i = 0; i < p.motion.size(); ++i) p.motion[i] = old[i % old.size()];
+    applyPattern (p);
+}
+
+void KizamiProcessor::clearMotion()
+{
+    pushUndo();
+    for (auto& m : engine.motion) m = 0;
+    dirty = true;
+}
+
+bool KizamiProcessor::isMotionEmpty() const
+{
+    for (int i = 0; i < engine.motionBars * motionPerBar; ++i) if (engine.motion[(size_t) i] != 0) return false;
+    return true;
 }
 
 void KizamiProcessor::timerCallback()
@@ -358,6 +393,8 @@ KizamiProcessor::Pattern KizamiProcessor::getPattern() const
     }
     for (size_t d = 0; d < numDrums; ++d)
         for (int i = 0; i < p.bars[drumLayer] * p.perBar[drumLayer]; ++i) p.drums[d].push_back (engine.drumSteps[d][(size_t) i] == 0 ? rest : engine.drumSteps[d][(size_t) i] == 2 ? held : 1);
+    p.motion.resize ((size_t) (engine.motionBars * motionPerBar));
+    for (size_t k = 0; k < p.motion.size(); ++k) p.motion[k] = engine.motion[k];
     return p;
 }
 
@@ -375,6 +412,8 @@ static void copyPattern (Engine& e, KizamiProcessor::Pattern p)
         for (size_t i = 0; i < maxSteps; ++i) e.drumSteps[d][i] = i < p.drums[d].size() ? drumValue (p.drums[d][i]) : (juce::uint8) 0;
     e.drumBars = p.bars[drumLayer];
     e.drumStepsPerBar = p.perBar[drumLayer];
+    for (size_t i = 0; i < maxMotion; ++i) e.motion[i] = i < p.motion.size() ? p.motion[i] : 0u;
+    e.motionBars = juce::jlimit (1, maxBars, (int) p.motion.size() / motionPerBar);
 }
 
 void KizamiProcessor::applyPattern (const Pattern& p)
@@ -802,6 +841,7 @@ KizamiProcessor::ExportInfo KizamiProcessor::getExportInfo() const
     for (int l = 0; l < numLayers; ++l)
         if (sounds (l, p)) bars = bars == 0 ? getBars (l) : std::lcm (bars, getBars (l));
     if (bars == 0) bars = engine.bars;
+    if (! p.xyMute && p.xy.type < 0 && ! isMotionEmpty()) bars = std::lcm (bars, engine.motionBars.load());
     return { bars, bpm, bars * shownBarLength * 60.0 / bpm };
 }
 
@@ -1085,6 +1125,18 @@ void KizamiProcessor::getStateInformation (juce::MemoryBlock& dest)
     b->setAttribute ("root", bass.root);
     b->setAttribute ("minor", bass.minor);
     b->setAttribute ("allNotes", bass.allNotes);
+    auto* xy = xml.createNewChildElement ("XY");
+    xy->setAttribute ("bars", (int) pattern.motion.size() / motionPerBar);
+    juce::String points;                           // 同じ点が続くところは「値*回数」に縮める
+    for (size_t i = 0; i < pattern.motion.size();)
+    {
+        size_t k = i;
+        while (k < pattern.motion.size() && pattern.motion[k] == pattern.motion[i]) ++k;
+        points << (i > 0 ? " " : "") << juce::String::toHexString ((int) pattern.motion[i]);
+        if (k - i > 1) points << "*" << (int) (k - i);
+        i = k;
+    }
+    xy->setAttribute ("motion", points);
     writeSource (xml, sources[0]);
     auto* s2 = xml.createNewChildElement ("SAMPLE2");
     s2->setAttribute ("bars", pattern.bars[sample2Layer]);
@@ -1140,7 +1192,7 @@ void KizamiProcessor::setStateInformation (const void* data, int size)
         // 前の版のデータにないつまみは、初めの値に戻す
         for (auto* q : getParameters())
             if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (q))
-                if ((r->paramID.startsWith ("b_") || r->paramID.startsWith ("s2_")) && p->getChildByAttribute ("id", r->paramID) == nullptr)
+                if ((r->paramID.startsWith ("b_") || r->paramID.startsWith ("s2_") || r->paramID.startsWith ("xy_")) && p->getChildByAttribute ("id", r->paramID) == nullptr)
                     r->setValueNotifyingHost (r->getDefaultValue());
     }
     exportBits = xml->getIntAttribute ("exportBits", 24);
@@ -1154,7 +1206,7 @@ void KizamiProcessor::setStateInformation (const void* data, int size)
     const juce::ScopedLock sl (lock);
     const juce::XmlElement none ("NONE");
     auto child = [&] (const char* name) -> const juce::XmlElement& { auto* c = xml->getChildByName (name); return c != nullptr ? *c : none; };
-    const auto &xb = child ("BASS"), &x2 = child ("SAMPLE2");
+    const auto &xb = child ("BASS"), &x2 = child ("SAMPLE2"), &xy = child ("XY");
     readSource (*xml, sources[0]);
     readSource (x2, sources[1]);
 
@@ -1171,8 +1223,15 @@ void KizamiProcessor::setStateInformation (const void* data, int size)
     pattern.perBar[sample2Layer]  = perBarOf (x2, "perBar", 16);
     auto count = [&] (int l) { return pattern.bars[(size_t) l] * pattern.perBar[(size_t) l]; };
     pattern.steps  = readSteps (xml->getStringAttribute ("steps"), count (sampleLayer), sources[0].numSlices - 1);
-    pattern.bass   = readSteps (xb.getStringAttribute ("steps"), count (bassLayer), bassNotes - 1);
+    pattern.bass   = readSteps (xb.getStringAttribute ("steps"), count (bassLayer), 127);
+    for (auto& s : pattern.bass) while (s >= bassNotes) s -= 12;      // 0.12 は3オクターブだった
     pattern.steps2 = readSteps (x2.getStringAttribute ("steps"), count (sample2Layer), sources[1].numSlices - 1);
+    pattern.motion.clear();
+    const auto points = (size_t) (barsOf (xy, "bars", 1) * motionPerBar);
+    for (auto& word : juce::StringArray::fromTokens (xy.getStringAttribute ("motion"), " ", ""))
+        for (int k = juce::jlimit (1, maxMotion, word.fromFirstOccurrenceOf ("*", false, false).getIntValue()); --k >= 0 && pattern.motion.size() < points;)
+            pattern.motion.push_back (packXy (unpackXy ((juce::uint32) word.upToFirstOccurrenceOf ("*", false, false).getHexValue32())));
+    pattern.motion.resize (points, 0u);
     const BassSettings start;
     bass.sound = juce::jlimit (0, numBassSounds - 1, xb.getIntAttribute ("sound", start.sound));
     bass.root = juce::jlimit (0, 11, xb.getIntAttribute ("root", start.root));

@@ -9,7 +9,7 @@ K.maxSlices = 32; K.numDrums = 10; K.maxSteps = 256;
 K.drumNames = ['Kick', 'Snare', 'Clap', 'Closed hat', 'Open hat', 'Tom', 'Rim', 'Shaker', 'Crash', 'Ride', 'Splash', 'China'];   // the first ten are the starting rows
 K.drumLevels = [0, -4, -5, -13, -13, -6, -9, -15, -10, -13, -11, -11];
 K.SAMPLE = 0; K.DRUM = 1; K.BASS = 2; K.SAMPLE2 = 3; K.numLayers = 4;   // the order of the inputs on the audio thread
-K.bassNames = ['Sub', 'Saw', 'Pluck', 'Acid']; K.bassNotes = 36; K.bassLowest = 24;   // three octaves up from C0
+K.bassNames = ['Sub', 'Saw', 'Pluck', 'Acid']; K.bassNotes = 24; K.bassLowest = 24;   // two octaves up from C0
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const TAU = Math.PI * 2;
 
@@ -21,16 +21,55 @@ K.lowPassDry = v => clamp((v - 0.95) * 20, 0, 1);
 K.highPassWet = v => clamp(v * 20, 0, 1);
 
 // ---- built-in drums, computed rather than recorded ----
-K.synthDrum = type => {
-  const rate = 48000, n = Math.floor([0.6, 0.35, 0.4, 0.12, 0.55, 0.5, 0.08, 0.16, 2.2, 1.6, 0.8, 1.3][type] * rate);
-  const x = new Float64Array(n);
-  let lo = 1234 + type, hi = 0;                // a 48-bit generator in two halves, the same sequence as the desktop version
-  const rnd = () => {
+const random = seed => {                         // a 48-bit generator in two halves, the same sequence as the desktop version
+  let lo = seed, hi = 0;
+  return () => {
     const a = lo * 15525485 + 11, b = hi * 15525485 + lo * 1502 + Math.floor(a / 16777216);
     lo = a % 16777216; hi = b % 16777216;
     return (hi * 256 + Math.floor(lo / 65536)) / 4294967296;
   };
-  const noise = () => rnd() * 2 - 1;
+};
+// Hats and cymbals. A metal plate rings at many pitches at once, and each dies away at its own speed.
+// Five bands, each a bundle of ringing modes and a fine hiss. Higher bands open up later and fade sooner
+const METALS = [                               // Closed hat, Open hat, Crash, Ride, Splash, China: seconds, strike, grit, [from, to, modes, gain, decay, attack, noise]
+  [0.42, 0.45, 0, [[600, 1800, 10, 0.1, 0.05, 0.0003, 0.1], [1800, 4000, 22, 0.32, 0.07, 0.0003, 0.35], [4000, 7500, 40, 0.8, 0.085, 0.0004, 0.7], [7500, 11500, 44, 1, 0.08, 0.0005, 0.9], [11500, 16500, 36, 0.62, 0.06, 0.0005, 0.8]]],
+  [1.4, 0.35, 0, [[600, 1800, 10, 0.12, 0.43, 0.0004, 0.1], [1800, 4000, 26, 0.36, 0.45, 0.0006, 0.35], [4000, 7500, 44, 0.85, 0.41, 0.001, 0.65], [7500, 11500, 48, 1, 0.35, 0.0015, 0.85], [11500, 16500, 40, 0.6, 0.32, 0.002, 0.8]]],
+  [3.4, 0.4, 0, [[190, 700, 14, 0.2, 1.3, 0.001, 0.05], [700, 2200, 40, 0.55, 1.1, 0.0025, 0.2], [2200, 5000, 60, 1, 0.9, 0.005, 0.45], [5000, 9000, 64, 0.95, 0.66, 0.01, 0.7], [9000, 16000, 56, 0.6, 0.42, 0.016, 0.85]]],
+  [3, 0.62, 0, [[330, 1200, 9, 0.24, 1.5, 0.0004, 0.03], [1200, 3000, 15, 0.55, 1.2, 0.0003, 0.08], [3000, 6500, 30, 0.7, 0.85, 0.0003, 0.3], [6500, 11000, 38, 0.55, 0.55, 0.0005, 0.6], [11000, 16000, 26, 0.28, 0.32, 0.0008, 0.8]]],
+  [1.5, 0.42, 0, [[480, 1300, 12, 0.2, 0.34, 0.0005, 0.05], [1300, 3200, 28, 0.55, 0.32, 0.0012, 0.2], [3200, 6500, 44, 1, 0.28, 0.0025, 0.45], [6500, 11000, 48, 0.95, 0.23, 0.0045, 0.7], [11000, 16500, 40, 0.55, 0.16, 0.006, 0.85]]],
+  [2.2, 0.5, 0.45, [[230, 800, 16, 0.45, 0.62, 0.0006, 0.2], [800, 2200, 38, 0.95, 0.6, 0.0015, 0.5], [2200, 5000, 52, 1, 0.5, 0.003, 0.7], [5000, 9500, 52, 0.75, 0.36, 0.006, 0.85], [9500, 16000, 40, 0.4, 0.24, 0.009, 0.9]]]
+];
+function synthMetal(type) {
+  const rate = 48000, [seconds, strike, grit, bands] = METALS[type < 8 ? type - 3 : type - 6], n = Math.floor(seconds * rate), rnd = random(1234 + type);
+  const oL = new Float64Array(n), oR = new Float64Array(n), hL = new Float64Array(n), hR = new Float64Array(n);
+  for (let i = 0; i < n; i++) { const a = rnd() * 2 - 1, b = rnd() * 2 - 1; hL[i] = a; hR[i] = 0.6 * a + 0.8 * b; }     // slightly different left and right
+  for (const [from, to, count, gain, decay, attack, noise] of bands) {
+    const re = new Float64Array(count), im = new Float64Array(count), c = new Float64Array(count), s = new Float64Array(count), tc = new Float64Array(count), ts = new Float64Array(count), each = gain / Math.sqrt(count);
+    for (let k = 0; k < count; k++) {
+      const f = from + (to - from) * (k + rnd()) / count, amp = each * (0.35 + rnd()), at = TAU * rnd(), side = 1.6 * (rnd() - 0.5), fade = Math.exp(-1 / (decay * (0.55 + 0.9 * rnd()) * rate));
+      re[k] = amp * Math.cos(at); im[k] = amp * Math.sin(at); c[k] = fade * Math.cos(TAU * f / rate); s[k] = fade * Math.sin(TAU * f / rate); tc[k] = Math.cos(side); ts[k] = Math.sin(side);
+    }
+    const mid = Math.sqrt(from * to), width = to - from, k = width / mid, g = Math.tan(Math.PI * mid / rate), a1 = 1 / (1 + g * (g + k)), a2 = g * a1, a3 = g * a2, hiss = gain * noise * k * Math.sqrt(rate / width) * 0.98;
+    let l1 = 0, l2 = 0, r1 = 0, r2 = 0;
+    for (let i = 0; i < n; i++) {
+      const t = i / rate, body = Math.exp(-t / decay);
+      if (body < 6e-4) break;
+      const rise = 1 - Math.exp(-t / attack), hit = Math.exp(-t / (decay * 0.1)), ring = 1 - strike + strike * hit, air = hiss * ((1 - strike) * body + strike * hit);
+      let x = 0, y = 0;
+      for (let m = 0; m < count; m++) { const a = re[m], b = im[m]; x += a; y += a * tc[m] - b * ts[m]; re[m] = a * c[m] - b * s[m]; im[m] = a * s[m] + b * c[m]; }
+      let v3 = hL[i] - l2, v1 = a1 * l1 + a2 * v3, v2 = l2 + a2 * l1 + a3 * v3; l1 = 2 * v1 - l1; l2 = 2 * v2 - l2; oL[i] += rise * (x * ring + v1 * air);
+      v3 = hR[i] - r2; v1 = a1 * r1 + a2 * v3; v2 = r2 + a2 * r1 + a3 * v3; r1 = 2 * v1 - r1; r2 = 2 * v2 - r2; oR[i] += rise * (y * ring + v1 * air);
+    }
+  }
+  let peak = 1e-9;
+  for (const d of [oL, oR]) for (let i = 0; i < n; i++) { if (grit) d[i] = Math.tanh(grit * d[i]); d[i] *= Math.min(1, (n - i) / (0.25 * n)); peak = Math.max(peak, Math.abs(d[i])); }
+  const cut = d => Float32Array.from(d, v => v * 0.8 / peak);
+  return { L: cut(oL), R: cut(oR), rate, hat: type === 3 || type === 4 };
+}
+K.synthDrum = type => {
+  if (type === 3 || type === 4 || type >= 8) return synthMetal(type);
+  const rate = 48000, n = Math.floor([0.6, 0.35, 0.4, 0, 0, 0.5, 0.08, 0.16][type] * rate);
+  const x = new Float64Array(n), rnd = random(1234 + type), noise = () => rnd() * 2 - 1;
   let phase = 0, lp1 = 0, lp2 = 0, lp3 = 0;
   const hp = (v, hz) => {
     const c = 1 - Math.exp(-TAU * hz / rate);
@@ -52,33 +91,20 @@ K.synthDrum = type => {
       const env = t < 0.031 ? Math.exp(-(t % 0.0105) / 0.0028) : Math.exp(-(t - 0.031) / 0.07);
       lp3 += (hp(noise(), 900) - lp3) * (1 - Math.exp(-TAU * 3800 / rate));
       v = lp3 * env;
-    } else if (type === 3 || type === 4) {
-      let s = 0;
-      for (const f of [317, 465, 554, 812, 1108, 1504]) s += (t * f * 1.35) % 1 < 0.5 ? 1 : -1;
-      v = hp(s / 6 + 0.5 * noise(), 7500) * e(type === 3 ? 0.022 : 0.16);
     } else if (type === 5) {
       phase += (98 + 75 * e(0.045)) / rate;
       v = Math.sin(TAU * phase) * e(0.14) + 0.08 * noise() * e(0.006);
     } else if (type === 6) {
       v = (Math.sin(TAU * 1720 * t) + 0.7 * Math.sin(TAU * 820 * t)) * e(0.009) + 0.3 * noise() * e(0.002);
-    } else if (type >= 8) {                    // cymbals: clashing metallic partials and noise
-      let metal = 0; const base = [411, 523, 612, 283][type - 8], on = Math.min(1, t / 0.0015);
-      for (const q of [1, 1.483, 1.932, 2.546, 2.63, 3.137, 3.897, 4.21, 5.13, 6.37]) metal += (t * base * q) % 1 < 0.5 ? 0.1 : -0.1;
-      if (type === 8) v = hp(1.6 * metal + 0.7 * noise(), 2800) * (0.55 * e(0.09) + 0.45 * e(0.55)) * on;
-      else if (type === 9) {
-        let bell = 0; for (const f of [2110, 3140, 4370, 5230, 6790]) bell += 0.2 * Math.sin(TAU * f * t);
-        v = 0.4 * bell * e(0.3) + hp(metal + 0.35 * noise(), 5200) * (0.5 * e(0.015) + 0.3 * e(0.42));
-      } else if (type === 10) v = hp(1.5 * metal + 0.65 * noise(), 4200) * e(0.15) * on;
-      else v = Math.tanh(2.2 * hp(2.4 * metal + 0.5 * noise(), 1700)) * (0.6 * e(0.05) + 0.4 * e(0.3)) * on;
     } else {
       v = hp(noise(), 5500) * Math.min(1, t / 0.018) * Math.exp(-Math.max(0, t - 0.018) / 0.035);
     }
-    x[i] = v * Math.min(1, (n - i) / ((type >= 8 ? 0.2 : 0.005) * rate));
+    x[i] = v * Math.min(1, (n - i) / (0.005 * rate));
   }
   let peak = 1e-9;
   for (const v of x) peak = Math.max(peak, Math.abs(v));
   const L = Float32Array.from(x, v => v * 0.8 / peak);
-  return { L, R: L, rate, hat: type === 3 || type === 4 };
+  return { L, R: L, rate, hat: false };
 };
 
 // ---- built-in bass sounds, computed while they play ----
@@ -409,14 +435,143 @@ K.padDrums = (clips, drums, fx, rate) => clips.map((clip, k) => {
   return { L, R };
 });
 
+// ---- the XY page: effects on the whole mix, after the layers. The same sums as MasterFx.cpp ----
+K.xyNames = ['Filter', 'Slicer', 'Loop', 'Reverb', 'Delay', 'Flanger', 'Crush']; K.motionPerBar = 96;
+const [FILTER, SLICER, LOOP, REVERB, DELAY, FLANGER, CRUSH] = K.xyNames.keys();
+const SLICES = [1, 1 / 2, 1 / 3, 1 / 4, 1 / 6, 1 / 8], LOOPS = [1, 0.5, 0.25, 0.125, 0.0625], ECHOES = [0.25, 1 / 3, 0.5, 0.75, 1], PITCHES = [-12, -5, 0, 7, 12];
+const zone = (list, v) => clamp(Math.floor(v * list.length), 0, list.length - 1);
+const lowHz = x => 18000 * Math.pow(80 / 18000, Math.max(0, (0.5 - x) * 2)), highHz = x => 20 * Math.pow(450, Math.max(0, (x - 0.5) * 2)), flangerHz = x => 0.06 * Math.pow(100, x), crushHz = x => 20000 * Math.pow(0.03, x), crushBits = y => 12 - 9.5 * y;
+K.xyX = (type, x) => {
+  const hz = f => f >= 1000 ? (f / 1000).toFixed(1) + ' kHz' : Math.round(f) + ' Hz';
+  if (type === FILTER) return x < 0.46 ? 'LOW PASS ' + hz(lowHz(x)) : x > 0.54 ? 'HIGH PASS ' + hz(highHz(x)) : 'Off';
+  if (type === SLICER) return ['1/4', '1/8', '1/8 T', '1/16', '1/16 T', '1/32'][zone(SLICES, x)];
+  if (type === LOOP) return ['1/4', '1/8', '1/16', '1/32', '1/64'][zone(LOOPS, x)];
+  if (type === REVERB) return (0.9 + 1.9 * (2.6 * x - 0.2)).toFixed(1) + ' s';
+  if (type === DELAY) return ['1/16', '1/8 T', '1/8', '1/8 dot', '1/4'][zone(ECHOES, x)];
+  return type === FLANGER ? flangerHz(x).toFixed(2) + ' Hz' : hz(crushHz(x));
+};
+K.xyY = (type, y) => { if (type === LOOP) { const st = PITCHES[zone(PITCHES, y)]; return (st > 0 ? '+' : '') + st + ' st'; } return type === CRUSH ? crushBits(y).toFixed(1) + ' bit' : Math.round(y * 100) + '%'; };
+// One point of recorded motion in 32 bits: effect, x, y. 0 is no touch
+K.packXy = (type, x, y) => type < 0 ? 0 : (type + 1) * 268435456 + Math.round(clamp(x, 0, 1) * 16383) * 16384 + Math.round(clamp(y, 0, 1) * 16383);
+K.unpackXy = v => ({ type: Math.floor(v / 268435456) - 1, x: ((v >>> 14) & 16383) / 16383, y: (v & 16383) / 16383 });
+// Where recorded motion is at a position counted in points, smoothed between points
+K.motionReader = motion => {
+  let at = -1, a = null, b = null; const c = { type: -1, x: 0.5, y: 0.5 };
+  return pos => {
+    const k = Math.floor(pos), n = motion.length;
+    if (k !== at) { at = k; a = K.unpackXy(motion[((k % n) + n) % n]); b = K.unpackXy(motion[(((k + 1) % n) + n) % n]); }
+    const f = a.type >= 0 && a.type === b.type ? pos - k : 0;
+    c.type = a.type; c.x = a.x + (b.x - a.x) * f; c.y = a.y + (b.y - a.y) * f; return c;
+  };
+};
+K.master = sr => {
+  const size = Math.ceil(3.1 * sr), pair = n => [new Float32Array(n), new Float32Array(n)], ring = pair(size), grab = pair(size), echo = pair(size), comb = pair(Math.ceil(0.02 * sr) + 4), len = comb[0].length;
+  const gateStep = 1 / (0.006 * sr), follow = 1 - Math.exp(-1 / (0.014 * sr)), sliceCoef = 1 - Math.exp(-1 / (0.0012 * sr)), joinCoef = Math.exp(-1 / (0.0015 * sr)), echoLow = 1 - Math.exp(-TAU * 4500 / sr), echoHigh = 1 - Math.exp(-TAU * 120 / sr), asleep = Math.floor(3.2 * sr);
+  const svf = [0, 1, 2, 3].map(() => ({ a: 0, b: 0, a1: 0, a2: 0, a3: 0 })), out = [0, 0], wet = [0, 0], inp = [0, 0], join = [0, 0], last = [0, 0], crushed = [0, 0], tap = [0, 0], damp = [0, 0], cut = [0, 0];
+  let now = -1, gate = 0, x = 0.5, y = 0.5, rawX = 0.5, rawY = 0.5, lpX = -1, lpY = -1, damping = 1, slice = 1, ringPos = 0, grabbed = 0, since = 0, loopLength = 0, loopRatio = 1, loopPos = 0, lfo = 0, combPos = 0, crushPhase = 1;
+  let reverb = null, reverbX = -1, reverbQuiet = asleep, echoQuiet = asleep, echoPos = 0, echoTime = 0, echoOld = 0, echoZone = 0, echoFade = 1, echoBack = 0;
+  const filter = (f, v, high) => { const v3 = v - f.b, v1 = f.a1 * f.a + f.a2 * v3, v2 = f.b + f.a2 * f.a + f.a3 * v3; f.a = 2 * v1 - f.a; f.b = 2 * v2 - f.b; return high ? v - damping * v1 - v2 : v2; };
+  const begin = (c, beat, spb) => {
+    now = c.type; x = c.x; y = c.y; lpX = -1;
+    if (now === LOOP) {                        // reach back to the start of the beat division, so the repeat stays in time
+      const z = LOOPS[zone(LOOPS, x)], from = Math.floor(beat / z + 1e-6) * z;
+      grabbed = clamp(Math.round((beat - from) * spb), 0, size);
+      for (let ch = 0; ch < 2; ch++) for (let i = 0; i < grabbed; i++) grab[ch][i] = ring[ch][(ringPos - grabbed + i + size) % size];
+      since = grabbed; loopLength = 0; join[0] = join[1] = 0;
+    }
+    if (now === SLICER) slice = 1;
+    if (now === FLANGER) { comb[0].fill(0); comb[1].fill(0); lfo = 0; }
+    if (now === FILTER) for (const f of svf) f.a = f.b = 0;
+    if (now === CRUSH) crushPhase = 1;
+  };
+  return (l, r, c, beat, spb) => {
+    inp[0] = l; inp[1] = r;
+    if (c.type >= 0 && c.type !== now && gate <= 0) begin(c, beat, spb);
+    const on = c.type >= 0 && c.type === now;
+    if (on) { x += (c.x - x) * follow; y += (c.y - y) * follow; rawX = c.x; rawY = c.y; }
+    gate = clamp(gate + (on ? gateStep : -gateStep), 0, 1);
+    ring[0][ringPos] = l; ring[1][ringPos] = r; if (++ringPos === size) ringPos = 0;
+    out[0] = l; out[1] = r;
+    if (gate > 0) {
+      wet[0] = l; wet[1] = r;
+      if (now === FILTER) {
+        if (Math.abs(x - lpX) > 1e-6 || Math.abs(y - lpY) > 1e-6) {
+          lpX = x; lpY = y; damping = 1.3 - 1.12 * y;
+          const set = (f, hz) => { const g = Math.tan(Math.PI * Math.min(hz, 0.45 * sr) / sr); f.a1 = 1 / (1 + g * (g + damping)); f.a2 = g * f.a1; f.a3 = g * f.a2; };
+          for (let ch = 0; ch < 2; ch++) { set(svf[ch], lowHz(x)); set(svf[2 + ch], highHz(x)); }
+        }
+        const low = clamp((0.5 - x) * 24, 0, 1), high = clamp((x - 0.5) * 24, 0, 1), level = 1 - 0.35 * y;
+        for (let ch = 0; ch < 2; ch++) { const v = inp[ch], a = filter(svf[ch], v, false), b = filter(svf[2 + ch], v, true); wet[ch] += (a * level - v) * low + (b * level - v) * high; }
+      } else if (now === SLICER) {
+        const p = beat / SLICES[zone(SLICES, rawX)] + 1e-7;
+        slice += ((p - Math.floor(p) < 0.92 - 0.77 * y ? 1 : 0) - slice) * sliceCoef; wet[0] *= slice; wet[1] *= slice;
+      } else if (now === LOOP) {
+        if (grabbed < Math.min(size, Math.round(spb))) { grab[0][grabbed] = l; grab[1][grabbed] = r; grabbed++; }
+        const length = clamp(Math.round(LOOPS[zone(LOOPS, rawX)] * spb), 8, size), ratio = Math.pow(2, PITCHES[zone(PITCHES, rawY)] / 12);
+        let jump = length !== loopLength || ratio !== loopRatio; loopLength = length; loopRatio = ratio;
+        if (since >= length) {
+          const q = since % length, pos = (q * ratio) % length, a = Math.floor(pos), b = a + 1 < length ? a + 1 : 0;
+          jump = jump || q === 0 || pos < loopPos; loopPos = pos;
+          for (let ch = 0; ch < 2; ch++) wet[ch] = grab[ch][a] + (grab[ch][b] - grab[ch][a]) * (pos - a);
+        }
+        since++;
+        for (let ch = 0; ch < 2; ch++) { if (jump) join[ch] = last[ch] - wet[ch]; wet[ch] += join[ch]; join[ch] *= joinCoef; last[ch] = wet[ch]; }    // smooth the seam
+      } else if (now === FLANGER) {
+        lfo += flangerHz(x) / sr; lfo -= Math.floor(lfo);
+        const depth = 0.45 + 0.55 * y, back = 0.15 + 0.7 * y;
+        for (let ch = 0; ch < 2; ch++) {
+          let at = combPos - (0.0006 + 0.0054 * (0.5 - 0.5 * Math.cos(TAU * (lfo + 0.25 * ch)))) * sr; if (at < 0) at += len;
+          const a = Math.floor(at), b = a + 1 < len ? a + 1 : 0, v = comb[ch][a] + (comb[ch][b] - comb[ch][a]) * (at - a);
+          comb[ch][combPos] = Math.tanh(inp[ch] + back * v); wet[ch] = 0.8 * (inp[ch] + depth * v);
+        }
+        if (++combPos === len) combPos = 0;
+      } else if (now === CRUSH) {
+        crushPhase += crushHz(x) / sr;
+        if (crushPhase >= 1) { crushPhase -= Math.floor(crushPhase); const step = Math.pow(2, 1 - crushBits(y)); for (let ch = 0; ch < 2; ch++) crushed[ch] = step * Math.floor(inp[ch] / step + 0.5); }
+        wet[0] = crushed[0]; wet[1] = crushed[1];
+      }
+      out[0] += (wet[0] - l) * gate; out[1] += (wet[1] - r) * gate;
+    } else if (!on) now = -1;
+    // tails ring on after the finger is gone
+    const toReverb = now === REVERB ? gate * y : 0, toEcho = now === DELAY ? gate * Math.min(1, 1.4 * y) : 0;
+    if (toReverb > 0 || reverbQuiet < asleep) {
+      if (!reverb) reverb = K.reverb(sr, 0);
+      if (now === REVERB && gate > 0 && Math.abs(x - reverbX) > 0.002) { reverbX = x; reverb.setAmount(2.6 * x - 0.2); }
+      const w = reverb(l * toReverb, r * toReverb), dry = 1 - 0.4 * toReverb;
+      reverbQuiet = toReverb > 0 || Math.abs(w[0]) + Math.abs(w[1]) > 1e-5 ? 0 : reverbQuiet + 1;
+      out[0] = out[0] * dry + 0.9 * w[0]; out[1] = out[1] * dry + 0.9 * w[1];
+    }
+    if (toEcho > 0 || echoQuiet < asleep) {
+      if (now === DELAY && gate > 0) { echoBack = 0.2 + 0.52 * y; echoZone = zone(ECHOES, rawX); }
+      const want = clamp(Math.round(ECHOES[echoZone] * spb), 1, size - 1);
+      if (echoFade >= 1 && want !== echoTime) { echoOld = echoTime; echoTime = want; echoFade = echoQuiet >= asleep || !echoOld ? 1 : 0; }
+      echoFade = Math.min(1, echoFade + 1 / (0.025 * sr));
+      for (let ch = 0; ch < 2; ch++) {
+        const v = echo[ch][(echoPos - echoTime + size) % size];
+        tap[ch] = echoFade < 1 ? echo[ch][(echoPos - echoOld + size) % size] * (1 - echoFade) + v * echoFade : v;
+        damp[ch] += (tap[ch] - damp[ch]) * echoLow; cut[ch] += (damp[ch] - cut[ch]) * echoHigh;
+      }
+      echo[0][echoPos] = 0.5 * (l + r) * toEcho + (damp[1] - cut[1]) * echoBack;    // from side to side
+      echo[1][echoPos] = (damp[0] - cut[0]) * echoBack;
+      if (++echoPos === size) echoPos = 0;
+      echoQuiet = toEcho > 0 || Math.abs(tap[0]) + Math.abs(tap[1]) > 1e-5 ? 0 : echoQuiet + 1;
+      out[0] += 0.9 * tap[0]; out[1] += 0.9 * tap[1];
+    }
+    return out;
+  };
+};
+
 K.limit = x => { const a = Math.abs(x); return a <= 0.85 ? x : Math.sign(x) * (0.85 + 0.149 * Math.tanh((a - 0.85) / 0.149)); };
 // Layers may have different lengths: each repeats until the longest common loop is full
-K.mix = (layers, N) => {
-  const L = new Float32Array(N), R = new Float32Array(N);
+// xy: { motion, held } with the length of the loop in bars. Two laps again, so the tails wrap round
+K.mix = (layers, N, xy, bars, rate) => {
+  const L = new Float32Array(N), R = new Float32Array(N), fx = xy ? K.master(rate) : null, read = xy && K.motionReader(xy.motion);
   let peak = 0;
-  for (let i = 0; i < N; i++) {
+  for (let i = xy ? -N : 0; i < N; i++) {
     let l = 0, r = 0;
-    for (const y of layers) { const k = i % y.L.length; l += y.L[k]; r += y.R[k]; }
+    for (const y of layers) { const k = (i + N) % y.L.length; l += y.L[k]; r += y.R[k]; }
+    if (xy) { const at = (i + N) / N * bars, w = fx(l, r, xy.held || read(at * K.motionPerBar + 1e-7), at * 4, N / bars / 4); l = w[0]; r = w[1]; }
+    if (i < 0) continue;
     peak = Math.max(peak, Math.abs(l), Math.abs(r));
     L[i] = K.limit(l); R[i] = K.limit(r);
   }
@@ -463,12 +618,14 @@ K.mp3 = (a, kbps, rate, repeats) => {
 // ---- worker side ----
 if (typeof importScripts === 'function') {
   const clips = [null, null], clipIds = [0, 0];                // Sample and Sample2
+  // built-in sounds are made here once, and the page gets a copy to draw and audition
+  const sounds = {}, builtIn = t => { if (!sounds[t]) { sounds[t] = K.synthDrum(t); const { L, R } = sounds[t]; postMessage({ type: 'sound', builtIn: t, L, R }); } return sounds[t]; };
   const drums = Array(K.numDrums).fill(null), drumIds = Array(K.numDrums).fill(0), cache = {};
   let made = 0;
   const layer = (name, key, make) => { if (!cache[name] || cache[name].key !== key) cache[name] = { key, out: make(), no: ++made }; return cache[name].out; };
   onmessage = ({ data: m }) => {
     if (m.type === 'clip') { clips[m.index] = m.clip; clipIds[m.index]++; return; }
-    if (m.type === 'drum') { drums[m.index] = m.clip || (m.builtIn < 0 ? null : K.synthDrum(m.builtIn)); drumIds[m.index]++; return; }
+    if (m.type === 'drum') { drums[m.index] = m.clip || (m.builtIn < 0 ? null : builtIn(m.builtIn)); drumIds[m.index]++; return; }
     if (m.type === 'pads') {
       const clip = clips[m.layer === K.SAMPLE2 ? 1 : 0], pads = m.layer === K.DRUM ? K.padDrums(drums, m.drums, m.fx, m.rate) : clip ? K.padSample(clip, m.bounds, m.fx, m.rate) : [];
       const tail = m.fx.reverb > 0 ? K.reverbTail(m.rate, m.fx.reverb) : null;
@@ -487,7 +644,7 @@ if (typeof importScripts === 'function') {
       postMessage({ type: 'loop', id: m.id, bar, parts }, parts.flatMap(p => p.L ? [p.L.buffer, p.R.buffer] : []));
       return;
     }
-    const a = K.mix(out, cfg.bars * bar);
+    const a = K.mix(out, cfg.bars * bar, cfg.xy, cfg.bars, rate);
     if (m.type === 'export') {
       for (let l = 0; l < K.numLayers; l++) delete cache['x' + l];
       let file = null;
@@ -505,11 +662,15 @@ if (typeof registerProcessor === 'function') registerProcessor('kizami-fx', clas
     super();
     this.layers = o.processorOptions.fx.map(p => ({ fx: K.chain(sampleRate, p, true), L: new Float32Array(128), R: new Float32Array(128), quiet: Infinity }));
     this.clock = null; this.next = null;
+    this.master = K.master(sampleRate); this.xy = { type: -1, x: 0.5, y: 0.5 }; this.read = null; this.beat = 0; this.bar = 2;
     this.bass = []; this.tune = 1;                // bass notes played by hand
     const heard = p => { this.tune = tuneOf(p[K.BASS]); };
     heard(o.processorOptions.fx);
     this.port.onmessage = ({ data: m }) => {
       if (m.fx) { m.fx.forEach((p, i) => this.layers[i].fx.set(p)); heard(m.fx); }
+      if (m.xy) this.xy = m.xy;
+      if (m.tempo) this.bar = m.tempo;
+      if ('motion' in m) this.read = m.motion && K.motionReader(m.motion);
       if (m.off || m.note) for (const v of this.bass) v.left = 0;
       if (m.note) this.bass.push({ voice: K.bassVoice(m.note.sound, K.bassLowest + m.note.pitch, sampleRate), left: m.note.time < 0 ? Infinity : Math.round(m.note.time * sampleRate), env: 0 }); if ('clock' in m) { if (!m.clock) this.clock = null; this.next = m.clock; }
     };
@@ -531,7 +692,14 @@ if (typeof registerProcessor === 'function') registerProcessor('kizami-fx', clas
       y.fx.run(y.L, y.R, 128, c ? (now - c.t0) / c.bar * 4 : 0, c ? 4 / c.bar / sampleRate : 0, !!c);
       for (let i = 0; i < l.length; i++) { l[i] += y.L[i]; if (r !== l) r[i] += y.R[i]; }
     });
-    for (let i = 0; i < l.length; i++) { l[i] = K.limit(l[i]); if (r !== l) r[i] = K.limit(r[i]); }
+    const pads = inputs[K.numLayers];            // pads arrive here with their own effects already on
+    if (pads && pads.length) for (let i = 0; i < l.length; i++) { l[i] += pads[0][i]; if (r !== l) r[i] += (pads[1] || pads[0])[i]; }
+    const bar = c ? c.bar : this.bar, beats = 4 / bar / sampleRate, held = this.xy.type >= 0 || !c || !this.read, start = c ? (now - c.t0) / bar * 4 : this.beat;
+    for (let i = 0; i < l.length; i++) {
+      const beat = start + i * beats, w = this.master(l[i], r[i], held ? this.xy : this.read(beat / 4 * K.motionPerBar + 1e-7), beat, 1 / beats);
+      if (r === l) l[i] = K.limit(0.5 * (w[0] + w[1])); else { l[i] = K.limit(w[0]); r[i] = K.limit(w[1]); }
+    }
+    this.beat = c ? 0 : this.beat + l.length * beats;
     return true;
   }
 });

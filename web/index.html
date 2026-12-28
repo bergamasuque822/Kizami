@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <title>Kizami</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 512 512%22%3E%3Cdefs%3E%3ClinearGradient id=%22b%22 x2=%220%22 y2=%221%22%3E%3Cstop stop-color=%22%2330353d%22/%3E%3Cstop offset=%221%22 stop-color=%22%23121417%22/%3E%3C/linearGradient%3E%3CclipPath id=%22u%22%3E%3Cpath d=%22M-60-60H600V159L-60 327z%22/%3E%3C/clipPath%3E%3CclipPath id=%22l%22%3E%3Cpath d=%22M-60 572H600V185L-60 353z%22/%3E%3C/clipPath%3E%3C/defs%3E%3Crect x=%228%22 y=%228%22 width=%22496%22 height=%22496%22 rx=%22108%22 fill=%22url(%23b)%22/%3E%3Cg transform=%22translate(16 -4.0)%22%3E%3Cg clip-path=%22url(%23u)%22 fill=%22%23e2b04a%22%3E%3Crect x=%2270%22 y=%22158%22 width=%2260%22 height=%22196%22 rx=%2212%22/%3E%3Crect x=%22148%22 y=%22116%22 width=%2260%22 height=%22280%22 rx=%2212%22/%3E%3Crect x=%22226%22 y=%2280%22 width=%2260%22 height=%22352%22 rx=%2212%22/%3E%3Crect x=%22304%22 y=%22124%22 width=%2260%22 height=%22264%22 rx=%2212%22/%3E%3Crect x=%22382%22 y=%22161%22 width=%2260%22 height=%22190%22 rx=%2212%22/%3E%3C/g%3E%3C/g%3E%3Cg transform=%22translate(-16 4.0)%22%3E%3Cg clip-path=%22url(%23l)%22 fill=%22%23e9e6df%22%3E%3Crect x=%2270%22 y=%22158%22 width=%2260%22 height=%22196%22 rx=%2212%22/%3E%3Crect x=%22148%22 y=%22116%22 width=%2260%22 height=%22280%22 rx=%2212%22/%3E%3Crect x=%22226%22 y=%2280%22 width=%2260%22 height=%22352%22 rx=%2212%22/%3E%3Crect x=%22304%22 y=%22124%22 width=%2260%22 height=%22264%22 rx=%2212%22/%3E%3Crect x=%22382%22 y=%22161%22 width=%2260%22 height=%22190%22 rx=%2212%22/%3E%3C/g%3E%3C/g%3E%3C/svg%3E">
-<meta name="claude:search" content="Kizami is a beat maker for phones, laid out for landscape. Open a recording, pick a few seconds, chop it into slices and place them on a step grid. Layer a second recording, a bass line and drums on top, each with its own effects and its own number of bars and steps. It has playable pads that record into the pattern, plays the loop and exports WAV or MP3. Dark sampler and groovebox look with waveforms, a step sequencer and a filter curve.">
+<meta name="claude:search" content="Kizami is a beat maker for phones, laid out for landscape. Open a recording, pick a few seconds, chop it into slices and place them on a step grid. Layer a second recording, a bass line and drums on top, each with its own effects and its own number of bars and steps. An XY pad plays effects on the whole mix. It has playable pads that record into the pattern, plays the loop and exports WAV or MP3. Dark sampler and groovebox look with waveforms, a step sequencer and a filter curve.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@500;600&display=swap">
@@ -83,6 +83,7 @@ canvas{display:block;width:100%;background:var(--display);touch-action:pan-y;use
 #allNotes[aria-pressed=true]{background:var(--accent);color:var(--display)}
 .tabs{gap:2px}
 .tabs .layer{padding:0 8px}
+.tabs #tabSample2{font-size:12px!important;padding:0 5px;flex-grow:0!important}
 .tabs #mute{margin-left:4px;padding:0 8px}
 @media (max-width:759px){.tabs button{font-size:14px}.tabs .arrow{width:34px!important}.tabs .grow{display:none}.tabs{padding:4px 6px!important}}
 @media (max-width:411px){.tabs .layer{padding:0 5px;font-size:13.5px}.tabs #mute{padding:0 6px;margin-left:2px}.tabs .arrow{width:30px!important}}
@@ -198,13 +199,22 @@ input[type=range]::-moz-range-thumb{width:10px;height:22px;background:var(--text
   @media (max-height:640px){#overview{height:38px!important}#wave{height:54px!important}#pages button{height:40px}.views button{height:44px}.knobs{gap:8px 0;padding:10px 6px 8px}#filter{min-height:90px}.gridWrap{min-height:210px}}
   .knob canvas{width:min(22.5vw,15vh,112px);height:min(22.5vw,15vh,112px);margin:4px auto}
 }
+.xy{display:none}
+.xyview .source,.xyview .pattern,.xyview .fx,.xyview .pads{display:none!important}
+.xyview .xy{display:flex;flex-direction:column;flex:1 1 0;min-height:0;grid-row:1/3;grid-column:1/3}
+#xyFx{display:flex;flex-wrap:wrap;gap:4px;padding:2px 10px 6px}
+#xyFx button{flex:1 0 21%;color:var(--dim)}
+#xyFx button[aria-pressed=true]{background:var(--c);color:var(--display);font-weight:600}
+#xyPad{flex:1 1 0;min-height:0;height:0;touch-action:none}
+.xybar button{background:var(--ctl)}.xybar .plain{background:none}
+#xyHold{color:var(--dim)}#xyHold[aria-pressed=true]{background:var(--accent);color:var(--display)}
 .padbar button{background:var(--ctl)}
-#rec[aria-pressed=true]{background:var(--mute);color:#fff}
+#rec[aria-pressed=true],#xyRec[aria-pressed=true]{background:var(--mute);color:#fff}
 .pair{display:flex;background:var(--ctl);border-radius:3px}
 .pair button{color:var(--dim)}
 .pair button[aria-pressed=true]{background:var(--accent);color:var(--display)}
-#rec::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--mute);margin-right:7px}
-#rec[aria-pressed=true]::before{background:#fff}
+#rec::before,#xyRec::before{content:"";width:10px;height:10px;border-radius:50%;background:var(--mute);margin-right:7px}
+#rec[aria-pressed=true]::before,#xyRec[aria-pressed=true]::before{background:#fff}
 #padHint{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #padGrid{flex:1;min-height:0;display:grid;gap:6px;padding:4px 8px 8px}
 .pad{height:auto;min-height:0;position:relative;overflow:hidden;padding:0;background:#17191d;border:1px solid var(--line);border-left:4px solid var(--c);border-radius:4px;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
@@ -220,6 +230,11 @@ input[type=range]::-moz-range-thumb{width:10px;height:22px;background:var(--text
   .app{display:grid;grid-template:auto minmax(0,1fr)/minmax(0,1fr) auto}
   .head{grid-column:1/3}
   .views{display:flex;flex-direction:column;width:70px;background:var(--bar);border-left:1px solid #000}
+  .xyview .xy{display:grid;grid-template:auto minmax(0,1fr)/112px minmax(0,1fr)}
+  .xybar{grid-column:1/3}
+  #xyFx{flex-direction:column;flex-wrap:nowrap;padding:0 6px 6px 10px}
+  #xyFx button{flex:1 1 0;height:auto;min-height:0}
+  #xyPad{height:100%}
   .views button{flex:1;height:auto;padding:0;background:none;border-radius:0;color:var(--dim);border-right:3px solid transparent;font-size:15px}
   .views button[aria-pressed=true]{color:var(--text);background:var(--chrome);border-right-color:var(--accent)}
 }
@@ -253,9 +268,14 @@ input[type=range]::-moz-range-thumb{width:10px;height:22px;background:var(--text
   <div class="row padbar"><button id="rec" aria-pressed="false">Rec</button><span class="pair" role="group" aria-label="How pads play"><button id="click" aria-pressed="true">Click</button><button id="hold" aria-pressed="false">Hold</button></span><span id="padHint" class="dim grow"></span></div>
   <div id="padGrid"></div>
 </section>
+<section class="xy" aria-label="Effects for the whole mix">
+  <div class="row xybar"><button id="xyRec" aria-pressed="false">Rec</button><button id="xyHold" aria-pressed="false">Hold</button><select id="xyBars" aria-label="Bars of recorded motion"></select><span class="grow"></span><button class="plain" id="xyClear">Clear</button></div>
+  <div id="xyFx" role="group" aria-label="Effect"></div>
+  <canvas id="xyPad" aria-label="Effect pad. Touch and move to play the chosen effect"></canvas>
+</section>
 </main>
 </div>
-<nav class="views" aria-label="View"><button id="viewPattern" aria-pressed="true">Pattern</button><button id="viewPads" aria-pressed="false">Pads</button><button id="viewFx" aria-pressed="false">Effects</button></nav>
+<nav class="views" aria-label="View"><button id="viewPattern" aria-pressed="true">Pattern</button><button id="viewPads" aria-pressed="false">Pads</button><button id="viewXy" aria-pressed="false">XY</button><button id="viewFx" aria-pressed="false">Effects</button></nav>
 </div>
 
 <style>
@@ -299,15 +319,27 @@ html.deskpage body{background:#121417;overflow:auto}
 .app.desk #zoomOut{position:absolute!important;left:calc(var(--x)*910)!important;top:calc(var(--y)*45)!important;width:calc(var(--x)*26)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:inline-flex;}
 .app.desk #zoomIn{position:absolute!important;left:calc(var(--x)*940)!important;top:calc(var(--y)*45)!important;width:calc(var(--x)*26)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:inline-flex;}
 .app.desk #overview{position:absolute!important;left:calc(var(--x)*0)!important;top:calc(var(--y)*72)!important;width:calc(var(--x)*980)!important;height:calc(var(--y)*62)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #tabSample{position:absolute!important;left:calc(var(--x)*14)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*130)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #tabSample2{position:absolute!important;left:calc(var(--x)*146)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*130)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #tabBass{position:absolute!important;left:calc(var(--x)*278)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*130)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #tabDrums{position:absolute!important;left:calc(var(--x)*410)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*130)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #tabSample{position:absolute!important;left:calc(var(--x)*14)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*140)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #tabSample2{position:absolute!important;left:calc(var(--x)*156)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*84)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #tabBass{position:absolute!important;left:calc(var(--x)*242)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*140)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #tabDrums{position:absolute!important;left:calc(var(--x)*384)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*140)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #bassSound{position:absolute!important;left:calc(var(--x)*14)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*96)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #bassKey{position:absolute!important;left:calc(var(--x)*120)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*112)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #allNotes{position:absolute!important;left:calc(var(--x)*240)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*84)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #viewPattern{position:absolute!important;left:calc(var(--x)*604)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*180)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #viewPads{position:absolute!important;left:calc(var(--x)*786)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*180)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #viewPattern{position:absolute!important;left:calc(var(--x)*604)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*120)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #viewPads{position:absolute!important;left:calc(var(--x)*726)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*120)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #viewXy{position:absolute!important;left:calc(var(--x)*848)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*118)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #xyRec{position:absolute!important;left:calc(var(--x)*14)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*64)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #xyHold{position:absolute!important;left:calc(var(--x)*86)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*58)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #xyBars{position:absolute!important;left:calc(var(--x)*152)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*92)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #xyFx button:nth-child(1){position:absolute!important;left:calc(var(--x)*14)!important;top:calc(var(--y)*221)!important;width:calc(var(--x)*134)!important;height:calc(var(--y)*34)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #xyFx button:nth-child(2){position:absolute!important;left:calc(var(--x)*150)!important;top:calc(var(--y)*221)!important;width:calc(var(--x)*134)!important;height:calc(var(--y)*34)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #xyFx button:nth-child(3){position:absolute!important;left:calc(var(--x)*286)!important;top:calc(var(--y)*221)!important;width:calc(var(--x)*134)!important;height:calc(var(--y)*34)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #xyFx button:nth-child(4){position:absolute!important;left:calc(var(--x)*422)!important;top:calc(var(--y)*221)!important;width:calc(var(--x)*134)!important;height:calc(var(--y)*34)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #xyFx button:nth-child(5){position:absolute!important;left:calc(var(--x)*558)!important;top:calc(var(--y)*221)!important;width:calc(var(--x)*134)!important;height:calc(var(--y)*34)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #xyFx button:nth-child(6){position:absolute!important;left:calc(var(--x)*694)!important;top:calc(var(--y)*221)!important;width:calc(var(--x)*134)!important;height:calc(var(--y)*34)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #xyFx button:nth-child(7){position:absolute!important;left:calc(var(--x)*830)!important;top:calc(var(--y)*221)!important;width:calc(var(--x)*134)!important;height:calc(var(--y)*34)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #xyPad{position:absolute!important;left:calc(var(--x)*0)!important;top:calc(var(--y)*262)!important;width:calc(var(--x)*980)!important;height:calc(var(--y)*499)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #slices{position:absolute!important;left:calc(var(--x)*14)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*96)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #even{position:absolute!important;left:calc(var(--x)*120)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*52)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #snap{position:absolute!important;left:calc(var(--x)*176)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*112)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
@@ -363,6 +395,13 @@ html.deskpage body{background:#121417;overflow:auto}
 .app.desk .tabs .layer,.app.desk .views button{font-size:calc(var(--u)*20)!important;font-weight:600;background:var(--ctl);color:var(--dim);border:0;border-radius:calc(var(--u)*2)}
 .app.desk .tabs button[aria-pressed=true]:not(#mute){background:var(--accent);color:var(--display)}
 .app.desk .views button[aria-pressed=true]{background:var(--text);color:var(--display)}
+.app.desk .tabs #tabSample2{font-size:calc(var(--u)*15)!important}
+.app.desk.xyview .xy,.app.desk .xybar,.app.desk #xyFx{display:contents!important}
+.app.desk:not(.xyview) .xy,.app.desk #xyClear{display:none!important}
+.app.desk.xyview .source,.app.desk.xyview .pattern{display:contents!important}
+.app.desk.xyview #wave,.app.desk.xyview .gridWrap,.app.desk.xyview #bars,.app.desk.xyview #steps,.app.desk.xyview #link,.app.desk.xyview #pages,.app.desk.xyview #shuffle,.app.desk.xyview #slices,.app.desk.xyview #even,.app.desk.xyview #snap,.app.desk.xyview #bassTools,.app.desk.xyview #drumTools,.app.desk.xyview #hitTools{display:none!important}
+.app.desk.xyview #deskHint{left:calc(var(--x)*252)!important;top:calc(var(--y)*187)!important}
+.app.desk #xyRec,.app.desk #xyHold,.app.desk #xyFx button{background:var(--ctl)}.app.desk #xyRec[aria-pressed=true]{background:var(--mute)}.app.desk #xyHold[aria-pressed=true]{background:var(--accent)}.app.desk #xyFx button[aria-pressed=true]{background:var(--c)}
 .app.desk .views,.app.desk .head{background:none;border:0}
 .app.desk .tabs .arrow,.app.desk #shuffle,.app.desk #clear,.app.desk #link[aria-pressed=false],.app.desk #aboutTop,.app.desk #openExport,.app.desk .file{background:none}
 .app.desk #openExport,.app.desk #aboutTop,.app.desk .bar1 .file{background:#282b30}
@@ -385,12 +424,12 @@ html.deskpage body{background:#121417;overflow:auto}
   <div style="display:flex;justify-content:flex-end;gap:8px"><button class="plain" id="openAbout" style="margin-right:auto;padding-left:0">About</button><button class="plain" id="exClose">Close</button><button id="save">Render</button></div>
 </dialog>
 <dialog id="about" aria-label="About Kizami">
-  <div><b style="font-weight:600">Kizami 0.12.0</b> <span class="dim">Free software, GPL v3. No warranty.</span></div>
+  <div><b style="font-weight:600">Kizami 0.13.0</b> <span class="dim">Free software, GPL v3. No warranty.</span></div>
   <div id="aboutText" tabindex="0"></div>
   <div style="display:flex;justify-content:flex-end"><button id="aboutClose">Close</button></div>
 </dialog>
 <div id="menu" role="menu" hidden></div>
-<script src="engine.js?v=0f21409f"></script>
-<script src="app.js?v=0f21409f"></script>
+<script src="engine.js?v=04aa0d1e"></script>
+<script src="app.js?v=04aa0d1e"></script>
 </body>
 </html>

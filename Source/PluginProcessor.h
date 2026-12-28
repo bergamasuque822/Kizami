@@ -23,7 +23,7 @@ public:
     const juce::String getName() const override { return "Kizami"; }
     bool acceptsMidi() const override { return true; }
     bool producesMidi() const override { return false; }
-    double getTailLengthSeconds() const override { return 3.0; }
+    double getTailLengthSeconds() const override { return 6.0; }
     int getNumPrograms() override { return 1; }
     int getCurrentProgram() override { return 0; }
     void setCurrentProgram (int) override {}
@@ -76,10 +76,11 @@ public:
         std::array<int, kizami::numLayers> bars { 1, 1, 1, 1 }, perBar { 16, 16, 16, 16 };
         std::vector<int> steps, bass, steps2;                        // 切れ端の番号か音の高さ, rest, held
         std::array<std::vector<int>, kizami::numDrums> drums;        // 1, rest, held
+        std::vector<juce::uint32> motion = std::vector<juce::uint32> ((size_t) kizami::motionPerBar, 0u);      // XY ページの指の動き
         std::vector<int>& lane (int l, int row = 0) { return l == kizami::drumLayer ? drums[(size_t) row] : l == kizami::bassLayer ? bass : l == kizami::sample2Layer ? steps2 : steps; }
         bool operator== (const Pattern& o) const
         {
-            return bars == o.bars && perBar == o.perBar && steps == o.steps && bass == o.bass && steps2 == o.steps2 && drums == o.drums;
+            return bars == o.bars && perBar == o.perBar && steps == o.steps && bass == o.bass && steps2 == o.steps2 && drums == o.drums && motion == o.motion;
         }
     };
     Pattern getPattern() const;
@@ -95,6 +96,13 @@ public:
     std::atomic<bool> linkMode { false };
     std::atomic<bool> padView { false };           // マス目の代わりにパッドを出す
     void setRecording (bool);
+
+    // ---- XY ページ ----
+    std::atomic<bool> xyView { false };            // マス目とつまみの代わりに、大きなパッドを出す
+    std::atomic<bool> xyHold { false };            // 離しても効かせたままにする
+    void setMotionBars (int);
+    void clearMotion();
+    bool isMotionEmpty() const;
 
     void setStep (int step, int slice, int layer = 0);     // step はパターン全体での番号
     void shuffle (int layer = 0);
@@ -213,6 +221,7 @@ private:
 
     struct Raw { std::atomic<float> *pitch, *fine, *gate, *low, *high, *pump, *drive, *reverb, *vol, *mute; };
     std::array<Raw, kizami::numLayers> raw;
+    struct RawXy { std::atomic<float> *on, *type, *x, *y, *mute; } rawXy;
     juce::ThreadPool pool { 1 };                   // 最後に宣言 = 最初に破棄
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KizamiProcessor)
