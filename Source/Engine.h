@@ -89,11 +89,12 @@ juce::String xyDescribeX (int type, double x);     // 画面に出す値
 juce::String xyDescribeY (int type, double y);
 juce::uint32 packXy (const XyPoint&);              // 指の動きは1点を32ビットに詰めて覚える
 XyPoint unpackXy (juce::uint32);
-constexpr int motionPerBar = 96, maxMotion = maxBars * motionPerBar;
+constexpr int motionPerBar = 96, maxMotionBars = maxBars, maxMotion = maxMotionBars * motionPerBar;
+constexpr int xySlots = 2;                        // 同時に2つまで。左右に並べる
 
 struct EngineParams
 {
-    XyPoint xy;                                   // 今触れている位置 (Hold 中も)
+    std::array<XyPoint, xySlots> xy;              // 今触れている位置 (Hold 中も)
     bool xyMute = false;                          // 記録した動きを止める
     LayerParams sample, drums, bass, sample2;
     LayerParams& at (int l) { return l == drumLayer ? drums : l == bassLayer ? bass : l == sample2Layer ? sample2 : sample; }
@@ -174,9 +175,9 @@ public:
     std::atomic<int> shownDrums { 0 };            // 鳴っている音のビット
 
     // ---- XY ページで記録した指の動き ----
-    std::array<std::atomic<juce::uint32>, maxMotion> motion;
+    std::array<std::array<std::atomic<juce::uint32>, maxMotion>, xySlots> motion;
     std::atomic<int> motionBars { 1 };
-    std::atomic<juce::uint32> shownXy { 0 };      // 今かかっている位置
+    std::array<std::atomic<juce::uint32>, xySlots> shownXy { 0u, 0u };      // 今かかっている位置
     std::atomic<float> shownMotion { -1.0f };     // 記録の中の再生位置 0..1
 
     // ---- パッド ----
@@ -337,7 +338,8 @@ public:                                            // 単体で試せるよう�
         double reverbX = -1;
         int reverbQuiet = 0, echoQuiet = 0, echoPos = 0, echoTime = 0, echoOld = 0, echoZone = 0;
         double echoFade = 1, echoBack = 0, echoLow = 0, echoHigh = 0, echoDamp[2] {}, echoCut[2] {};
-    } master;
+    };
+    std::array<Master, xySlots> masters;          // 左のエフェクトのあとに、右のエフェクト
 
 private:
     double freeBeat = 0;                          // 止まっている間も、XY の拍は進める

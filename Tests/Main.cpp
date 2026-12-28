@@ -760,7 +760,7 @@ int main (int argc, char** argv)
                 check (diff (after, plain) < 1.0e-4f, juce::String (xyNames[type]) + " leaves nothing behind after release, diff " + juce::String (diff (after, plain), 6));
             }
             {   // Loop: 1拍の途中で触れると、その拍の頭からの音を 1/8 ごとに繰り返す
-                P k; fill (k); k.prepareToPlay (48000, 480); h.playing = true; h.ppq = 0; run (k, h, 2.1, 480); touch (k, xyLoop, 0.3f, 0.5f); const auto o = run (k, h, 3, 480);
+                P k; fill (k); k.prepareToPlay (48000, 480); h.playing = true; h.ppq = 0; run (k, h, 2.1, 480); touch (k, xyLoop, 0.5f, 0.5f); const auto o = run (k, h, 3, 480);
                 float d = 0; for (int i = 24000; i < 24000 + 24000; ++i) d = juce::jmax (d, std::abs (o.getSample (0, i) - o.getSample (0, i + 12000))); check (d < 2.0e-3f && o.getMagnitude (0, 24000, 24000) > 0.05f, "Loop repeats exactly every 1/8, diff " + juce::String (d, 6));
                 P e; e.setRateAndBufferSizeDetails (48000, 480); e.prepareToPlay (48000, 480); e.setDrumStep (6, 0, true); h.ppq = 0; touch (e, xyDelay, 0.5f, 0.9f); const auto z = run (e, h, 2, 480);
                 int at = 4000; while (at < 40000 && std::abs (z.getSample (0, at)) < 0.02f) ++at; check (std::abs (at - 12000) < 60, "Delay answers after 1/8, at sample " + juce::String (at));
@@ -771,20 +771,38 @@ int main (int argc, char** argv)
             run (m, h, 1, 480); juce::AudioBuffer<float> live (2, 0);
             for (int i = 0; i < 100; ++i) { touch (m, xyFilter, 0.5f - 0.004f * (float) i, 0.5f); run (m, h, 0.02, 480); }
             set (m, "xy_on", 0); run (m, h, 0.9, 480); m.setRecording (false);
-            check (! m.isMotionEmpty() && m.engine.motion[10] == 0 && unpackXy (m.engine.motion[40]).type == xyFilter && m.engine.motion[80] == 0, "Rec writes the moves where they were made");
+            check (! m.isMotionEmpty() && m.engine.motion[0][10] == 0 && unpackXy (m.engine.motion[0][40]).type == xyFilter && m.engine.motion[0][80] == 0, "Rec writes the moves where they were made");
             const auto moved = play (m, 480, 4), again = play (m, 333, 4); m.preview = false;
             check (diff (moved, dry, 0, 23000) < 1.0e-5f && diff (moved, dry, 40000, 70000) > 0.05f && diff (moved, again) < base * 4, "recorded moves play back, block size independent, diff " + juce::String (diff (moved, again), 6));
             juce::MemoryBlock st; m.getStateInformation (st); P u; u.setRateAndBufferSizeDetails (48000, 480); u.setStateInformation (st.getData(), (int) st.getSize());
             check (diff (play (u, 480, 4), moved) < 1.0e-5f, "moves are saved and restored");
             set (u, "xy_mute", 1); check (diff (play (u, 480, 4), dry) < 1.0e-5f, "MUTE silences the moves"); set (u, "xy_mute", 0);
-            u.setMotionBars (2); check (u.getExportInfo().bars == 2 && u.engine.motion[40 + 96] == u.engine.motion[40], "two bars of motion, repeated"); u.undoSteps(); check (u.engine.motionBars == 1, "undo motion length");
+            u.setMotionBars (2); check (u.getExportInfo().bars == 2 && u.engine.motion[0][40 + 96] == u.engine.motion[0][40] && u.engine.motion[0][40] != 0, "two bars of motion, repeated");
+            { juce::MemoryBlock two; u.getStateInformation (two); P v; v.setRateAndBufferSizeDetails (48000, 480); v.setStateInformation (two.getData(), (int) two.getSize()); check (v.getPattern() == u.getPattern(), "motion length saved"); }
+            u.undoSteps(); check (u.engine.motionBars == 1, "undo motion length");
+            {   // 2つ同時: 左のあとに右がかかる
+                P k; fill (k); auto second = [&] (int type, float x, float y) { set (k, "xy2_effect", (float) type); set (k, "xy2_x", x); set (k, "xy2_y", y); set (k, "xy2_on", type < numXy); };
+                check (k.xyEffect (0) == xyFilter && k.xyEffect (1) == -1, "starts with one effect");
+                touch (k, xyFilter, 0.2f, 0.5f); const auto one = play (k, 480, 4); second (xySlicer, 0.6f, 0.9f); const auto both = play (k, 480, 4); set (k, "xy_on", 0); const auto two = play (k, 480, 4);
+                check (diff (one, both) > 0.05f && diff (two, both) > 0.05f && diff (two, dry) > 0.05f, "two effects at once"); check (diff (both, play (k, 333, 4)) >= 0, "runs at other block sizes");
+                second (numXy, 0.5f, 0.5f); check (diff (play (k, 480, 4), dry) < 1.0e-5f, "None is silent on the mix");
+                // それぞれの側に記録
+                k.xyView = true; h.playing = true; h.ppq = 0; k.setRecording (true); run (k, h, 1, 480); second (xyLoop, 0.4f, 0.5f); run (k, h, 1, 480); touch (k, xyFilter, 0.2f, 0.5f); run (k, h, 1, 480); set (k, "xy_on", 0); set (k, "xy2_on", 0); run (k, h, 0.9, 480); k.setRecording (false);
+                check (unpackXy (k.engine.motion[1][30]).type == xyLoop && k.engine.motion[0][30] == 0 && unpackXy (k.engine.motion[0][60]).type == xyFilter && unpackXy (k.engine.motion[1][60]).type == xyLoop, "each side records its own moves");
+                juce::MemoryBlock z; k.getStateInformation (z); P v; v.setRateAndBufferSizeDetails (48000, 480); v.setStateInformation (z.getData(), (int) z.getSize()); check (diff (play (v, 480, 4), play (k, 480, 4)) < 1.0e-5f && v.xyEffect (1) == xyLoop, "both sides saved"); k.preview = false;
+            }
+            {   // 1/2 の繰り返し
+                P k; fill (k); k.prepareToPlay (48000, 480); h.playing = true; h.ppq = 0; run (k, h, 4.5, 480); touch (k, xyLoop, 0.1f, 0.5f); const auto o = run (k, h, 6, 480);
+                float d2 = 0; for (int i = 48000; i < 92000; ++i) d2 = juce::jmax (d2, std::abs (o.getSample (0, i) - o.getSample (0, i + 48000))); check (d2 < 2.0e-3f && o.getMagnitude (0, 48000, 44000) > 0.05f, "Loop repeats every 1/2, diff " + juce::String (d2, 6));
+                check (xyDescribeX (xyLoop, 0.1) == "1/2" && xyDescribeX (xyLoop, 0.95) == "1/32", "Loop runs from 1/2 to 1/32");
+            }
             const auto f = dir.getChildFile ("xy.wav"); u.exportAudio (f, { false, 24, 320, 48000, 1 }); for (int i = 0; i < 400 && u.exportState == P::ExportState::busy; ++i) pump (25);
             { std::unique_ptr<juce::AudioFormatReader> rd (u.formats.createReaderFor (f)); juce::AudioBuffer<float> x (2, rd != nullptr ? (int) rd->lengthInSamples : 1); if (rd != nullptr) rd->read (&x, 0, x.getNumSamples(), 0, true, true); const auto two = play (u, 480, 8); juce::AudioBuffer<float> second (2, 96000); for (int c = 0; c < 2; ++c) second.copyFrom (c, 0, two, c, 96000, 96000); check (x.getNumSamples() == 96000 && diff (x, second) < 1.0e-3f, "export includes the moves, diff " + juce::String (diff (x, second), 6)); }
             u.clearMotion(); check (u.isMotionEmpty() && diff (play (u, 480, 4), dry) < 1.0e-5f, "Clear"); u.undoSteps(); check (! u.isMotionEmpty(), "undo Clear"); m.undoSteps(); check (m.isMotionEmpty(), "undo removes the take");
             // 画面
-            for (int i = 0; i < 96; ++i) { u.engine.motion[(size_t) i] = i < 50 ? packXy ({ xyFilter, 0.5f - 0.42f * std::sin ((float) i * 0.06f), 0.35f + 0.4f * std::sin ((float) i * 0.11f) }) : i > 64 && i < 84 ? packXy ({ xyLoop, 0.7f, 0.5f }) : 0u; }
-            u.xyView = true; touch (u, xyFilter, 0.24f, 0.62f); h.playing = false; run (u, h, 0.2, 480); shot (u, dir.getChildFile ("xy.png")); touch (u, xyDelay, 0.5f, 0.7f); run (u, h, 0.2, 480); shot (u, dir.getChildFile ("xy2.png"));
-            h.playing = true; set (u, "xy_on", 0); run (u, h, 8, 480); { const double t0 = juce::Time::getMillisecondCounterHiRes(); run (u, h, 40, 480); std::cout << "      load with moves " << juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 20000 * 100, 2) << " % of one core" << std::endl; }
+            for (int i = 0; i < 96; ++i) { u.engine.motion[0][(size_t) i] = i < 50 ? packXy ({ xyFilter, 0.5f - 0.42f * std::sin ((float) i * 0.06f), 0.35f + 0.4f * std::sin ((float) i * 0.11f) }) : 0u; u.engine.motion[1][(size_t) i] = i > 60 && i < 84 ? packXy ({ xyLoop, 0.3f + 0.005f * (float) i, 0.5f }) : 0u; }
+            u.setMotionBars (2); u.xyView = true; touch (u, xyFilter, 0.24f, 0.62f); h.playing = false; run (u, h, 0.2, 480); shot (u, dir.getChildFile ("xy.png")); set (u, "xy2_effect", xyLoop); set (u, "xy2_x", 0.55f); set (u, "xy2_y", 0.7f); set (u, "xy2_on", 1); h.playing = true; h.ppq = 2.5; run (u, h, 0.2, 480); shot (u, dir.getChildFile ("xy2.png"));
+            h.playing = true; set (u, "xy_on", 0); set (u, "xy2_on", 0); run (u, h, 8, 480); { const double t0 = juce::Time::getMillisecondCounterHiRes(); run (u, h, 40, 480); std::cout << "      load with moves " << juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 20000 * 100, 2) << " % of one core" << std::endl; }
             for (int cut : { 9, 700, (int) st.getSize() / 2 }) u.setStateInformation (st.getData(), cut);
             h.playing = false; h.bpm = keepBpm; h.num = keepNum;
         }

@@ -266,15 +266,18 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
-    void mouseUp (const juce::MouseEvent&) override { release(); }
-    void release();
-    void set (const char* id, float value);
+    void mouseUp (const juce::MouseEvent& e) override { release (e.source.getIndex()); }
+    void release (int source = -1);                // -1 = 全部
+    void set (int slot, const char* id, float value);
 private:
-    juce::Rectangle<float> area() const { return getLocalBounds().withTrimmedBottom (8).toFloat(); }
-    void follow (const juce::MouseEvent&);
+    juce::Rectangle<float> area (int slot) const;  // 2つ選ぶと、左右に半分ずつ
+    void follow (const juce::MouseEvent&, int slot);
+    void paintPane (juce::Graphics&, int slot);
+    void paintTimeline (juce::Graphics&);
+    static constexpr int timeline = 74;
     KizamiProcessor& proc;
-    bool touching = false;
-    juce::uint32 shown = 0;
+    std::map<int, int> touching;                   // 指ごとの、触れている側
+    std::array<juce::uint32, kizami::xySlots> shown { 0u, 0u };
     float playing = -1;
 };
 
@@ -374,6 +377,8 @@ private:
     XyPad xyPad;
     std::array<juce::TextButton, kizami::numXy> xyButtons;
     void setView (bool pads, bool xy);
+    void chooseXy (int effect);
+    int newerSlot = 0;                              // あとから選んだ側
     ExportPanel exportPanel;
     AboutPanel aboutPanel;
     juce::Label bpm;

@@ -1420,49 +1420,77 @@ static juce::Colour xyColour (int type) { return sliceColour (type, numXy); }
 void XyPad::tick()
 {
     // 触れている間は、音の処理を待たずに指の位置を描く
-    auto value = [this] (const char* id) { return proc.params.getRawParameterValue (id)->load(); };
-    const auto now = value ("xy_on") > 0.5f ? packXy ({ juce::roundToInt (value ("xy_effect")), value ("xy_x"), value ("xy_y") }) : proc.engine.shownXy.load();
+    std::array<juce::uint32, xySlots> now;
+    for (int k = 0; k < xySlots; ++k)
+    {
+        auto value = [this, k] (const char* id) { return proc.params.getRawParameterValue (KizamiProcessor::xyPrefix[k] + juce::String (id))->load(); };
+        now[(size_t) k] = value ("on") > 0.5f ? packXy ({ proc.xyEffect (k), value ("x"), value ("y") }) : proc.engine.shownXy[(size_t) k].load();
+    }
     const float at = proc.engine.shownMotion;
     if (now != shown || at != playing) { shown = now; playing = at; if (isVisible()) repaint(); }
 }
 
-void XyPad::set (const char* id, float v)
+void XyPad::set (int slot, const char* id, float v)
 {
-    auto* p = proc.params.getParameter (id);
+    auto* p = proc.params.getParameter (KizamiProcessor::xyPrefix[slot] + juce::String (id));
     v = p->convertTo0to1 (v);
     if (p->getValue() != v) p->setValueNotifyingHost (v);
 }
 
-void XyPad::follow (const juce::MouseEvent& e)
+juce::Rectangle<float> XyPad::area (int slot) const
 {
-    const auto a = area();
-    set ("xy_x", juce::jlimit (0.0f, 1.0f, (float) (e.position.x - a.getX()) / a.getWidth()));
-    set ("xy_y", juce::jlimit (0.0f, 1.0f, 1.0f - (float) (e.position.y - a.getY()) / a.getHeight()));
+    const auto all = getLocalBounds().withTrimmedBottom (timeline + 2).toFloat();
+    if (proc.xyEffect (slot) < 0) return {};
+    if (proc.xyEffect (1 - slot) < 0) return all;
+    return slot == 0 ? all.withTrimmedRight (all.getWidth() * 0.5f + 2) : all.withTrimmedLeft (all.getWidth() * 0.5f + 2);
+}
+
+void XyPad::follow (const juce::MouseEvent& e, int slot)
+{
+    const auto a = area (slot);
+    if (a.isEmpty()) return;
+    set (slot, "x", juce::jlimit (0.0f, 1.0f, (e.position.x - a.getX()) / a.getWidth()));
+    set (slot, "y", juce::jlimit (0.0f, 1.0f, 1.0f - (e.position.y - a.getY()) / a.getHeight()));
 }
 
 void XyPad::mouseDown (const juce::MouseEvent& e)
 {
     if (e.mods.isPopupMenu()) return;
-    for (auto* id : { "xy_on", "xy_x", "xy_y" }) proc.params.getParameter (id)->beginChangeGesture();
-    touching = true;
-    follow (e);
-    set ("xy_on", 1.0f);
+    const int slot = proc.xyEffect (0) >= 0 && (proc.xyEffect (1) < 0 || e.position.x < (float) getWidth() * 0.5f) ? 0 : 1;
+    if (area (slot).isEmpty()) return;
+    for (auto& t : touching) if (t.second == slot) return;       // その側は、もう別の指が触れている
+    touching[e.source.getIndex()] = slot;
+    for (auto* id : { "on", "x", "y" }) proc.params.getParameter (KizamiProcessor::xyPrefix[slot] + juce::String (id))->beginChangeGesture();
+    follow (e, slot);
+    set (slot, "on", 1.0f);
 }
 
-void XyPad::mouseDrag (const juce::MouseEvent& e) { if (touching) follow (e); }
-
-void XyPad::release()
+void XyPad::mouseDrag (const juce::MouseEvent& e)
 {
-    if (touching && ! proc.xyHold) set ("xy_on", 0.0f);
-    if (touching) for (auto* id : { "xy_on", "xy_x", "xy_y" }) proc.params.getParameter (id)->endChangeGesture();
-    touching = false;
+    const auto it = touching.find (e.source.getIndex());
+    if (it != touching.end()) follow (e, it->second);
 }
 
-void XyPad::paint (juce::Graphics& g)
+void XyPad::release (int source)
 {
-    const auto a = area();
-    const int type = juce::jlimit (0, (int) numXy - 1, juce::roundToInt (proc.params.getRawParameterValue ("xy_effect")->load()));
-    g.fillAll (cDisplay);
+    for (auto it = touching.begin(); it != touching.end();)
+    {
+        if (source >= 0 && it->first != source) { ++it; continue; }
+        if (! proc.xyHold) set (it->second, "on", 0.0f);
+        for (auto* id : { "on", "x", "y" }) proc.params.getParameter (KizamiProcessor::xyPrefix[it->second] + juce::String (id))->endChangeGesture();
+        it = touching.erase (it);
+    }
+}
+
+void XyPad::paintPane (juce::Graphics& g, int slot)
+{
+    const auto a = area (slot);
+    const int type = proc.xyEffect (slot);
+    if (a.isEmpty()) return;
+    g.saveState();
+    g.reduceClipRegion (a.toNearestInt());
+    g.setColour (cDisplay);
+    g.fillRect (a);
     // 値が段で変わるエフェクトは、段の境目に線を引く
     const bool steps = type == xySlicer || type == xyLoop || type == xyDelay;
     for (int i = 0; i < xyZonesX[type]; ++i)
@@ -1478,46 +1506,124 @@ void XyPad::paint (juce::Graphics& g)
     for (int i = 1; i < xyZonesY[type]; ++i) { g.setColour (cLine); g.fillRect (a.getX(), a.getY() + a.getHeight() * i / xyZonesY[type], a.getWidth(), 1.0f); }
 
     auto at = [&a] (const XyPoint& p) { return juce::Point<float> (a.getX() + p.x * a.getWidth(), a.getY() + (1.0f - p.y) * a.getHeight()); };
-    // 記録した動き。下の帯は、ループのどこに入っているか
     const int n = proc.engine.motionBars * motionPerBar;
     const bool muted = proc.params.getRawParameterValue ("xy_mute")->load() > 0.5f;
-    const juce::Rectangle<float> strip (0.0f, (float) getHeight() - 8.0f, (float) getWidth(), 8.0f);
-    g.setColour (cChrome);
-    g.fillRect (strip);
-    XyPoint before;
-    for (int i = 0; i < n; ++i)
+    for (int k = 0; k < xySlots; ++k)              // 記録した動き。1つだけ出しているときは、もう片方の記録も薄く重ねる
     {
-        const auto p = unpackXy (proc.engine.motion[(size_t) i]);
-        if (p.type >= 0)
+        if (k != slot && proc.xyEffect (k) >= 0) continue;
+        XyPoint before;
+        for (int i = 0; i < n; ++i)
         {
-            g.setColour (xyColour (p.type).withAlpha (muted ? 0.25f : 0.75f));
-            g.fillRect (strip.getWidth() * i / n, strip.getY() + 1, strip.getWidth() / n + 0.5f, strip.getHeight() - 1);
-            if (before.type == p.type) { g.setColour (xyColour (p.type).withAlpha (muted ? 0.15f : p.type == type ? 0.55f : 0.25f)); g.drawLine ({ at (before), at (p) }, 1.6f); }
+            const auto p = unpackXy (proc.engine.motion[(size_t) k][(size_t) i]);
+            if (p.type >= 0 && before.type == p.type) { g.setColour (xyColour (p.type).withAlpha (muted ? 0.15f : p.type == type ? 0.55f : 0.25f)); g.drawLine ({ at (before), at (p) }, 1.6f); }
+            before = p;
         }
-        before = p;
     }
-    if (playing >= 0) { g.setColour (cText); g.fillRect (strip.getWidth() * playing - 1.0f, strip.getY(), 2.0f, strip.getHeight()); }
-
-    const auto now = unpackXy (shown);
     g.setColour (cDim);
     g.setFont (font (14.0f));
     g.drawText (xyAxisX[type], juce::Rectangle<float> (a.getX(), a.getBottom() - 24, a.getWidth(), 18), juce::Justification::centred);
     g.saveState();
-    g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi, 16.0f, a.getCentreY()));
-    g.drawText (xyAxisY[type], juce::Rectangle<float> (16.0f - 80, a.getCentreY() - 9, 160, 18), juce::Justification::centred);
+    const float side = a.getX() + 16.0f;
+    g.addTransform (juce::AffineTransform::rotation (-juce::MathConstants<float>::halfPi, side, a.getCentreY()));
+    g.drawText (xyAxisY[type], juce::Rectangle<float> (side - 80, a.getCentreY() - 9, 160, 18), juce::Justification::centred);
     g.restoreState();
-    if (now.type < 0) return;
-    const auto p = at (now);
-    const auto c = xyColour (now.type);
-    g.setColour (c.withAlpha (0.35f));
-    g.fillRect (p.x, a.getY(), 1.0f, a.getHeight());
-    g.fillRect (a.getX(), p.y, a.getWidth(), 1.0f);
-    g.setColour (c);
-    g.fillEllipse (juce::Rectangle<float> (22, 22).withCentre (p));
-    g.setColour (cText);
-    g.drawEllipse (juce::Rectangle<float> (22, 22).withCentre (p), 1.5f);
+
+    const auto now = unpackXy (shown[(size_t) slot]);
+    if (now.type >= 0)
+    {
+        const auto p = at (now);
+        const auto c = xyColour (now.type);
+        g.setColour (c.withAlpha (0.35f));
+        g.fillRect (p.x, a.getY(), 1.0f, a.getHeight());
+        g.fillRect (a.getX(), p.y, a.getWidth(), 1.0f);
+        g.setColour (c);
+        g.fillEllipse (juce::Rectangle<float> (22, 22).withCentre (p));
+        g.setColour (cText);
+        g.drawEllipse (juce::Rectangle<float> (22, 22).withCentre (p), 1.5f);
+    }
+    g.setColour (now.type >= 0 ? cText : cDim);
     g.setFont (font (17.0f, true));
-    g.drawText (juce::String (xyNames[now.type]) + "   " + xyDescribeX (now.type, now.x) + "   " + xyDescribeY (now.type, now.y), juce::Rectangle<float> (a.getX() + 34, a.getY() + 10, 460, 22), juce::Justification::centredLeft);
+    g.drawText (now.type >= 0 ? juce::String (xyNames[now.type]) + "   " + xyDescribeX (now.type, now.x) + "   " + xyDescribeY (now.type, now.y) : juce::String (xyNames[type]),
+                juce::Rectangle<float> (a.getX() + 34, a.getY() + 10, a.getWidth() - 40, 22), juce::Justification::centredLeft);
+    g.restoreState();
+}
+
+// 記録した動きのタイムライン。目盛りは小節と拍。段は左右のエフェクトで、中の線は上下の動き
+void XyPad::paintTimeline (juce::Graphics& g)
+{
+    const auto all = getLocalBounds().removeFromBottom (timeline).toFloat();
+    const int bars = proc.engine.motionBars, n = bars * motionPerBar, beats = juce::jmax (1, proc.beatsPerBar.load());
+    const bool muted = proc.params.getRawParameterValue ("xy_mute")->load() > 0.5f;
+    const float w = all.getWidth(), ruler = 18.0f, top = all.getY() + ruler;
+    g.setColour (juce::Colour (0xff191b1f));
+    g.fillRect (all);
+    g.setColour (cDisplay);
+    g.fillRect (all.withTop (top));
+    for (int i = 0; i < bars * beats; ++i)
+    {
+        const float x = w * i / (bars * beats);
+        const bool first = i % beats == 0;
+        if (i % 2 == 0) { g.setColour (juce::Colour (0xff15181b)); g.fillRect (x, top, w / (bars * beats), all.getBottom() - top); }
+        g.setColour (first ? cLineHi : cLine);
+        g.fillRect (x, first ? all.getY() : top - 5.0f, 1.0f, all.getHeight());
+        if (! first) continue;
+        g.setColour (cDim);
+        g.setFont (font (14.0f));
+        g.drawText ("Bar " + juce::String (i / beats + 1), juce::Rectangle<float> (x + 6, all.getY(), 60, ruler), juce::Justification::centredLeft);
+    }
+    bool used[xySlots] {};
+    for (int k = 0; k < xySlots; ++k) for (int i = 0; i < n && ! used[k]; ++i) used[k] = proc.engine.motion[(size_t) k][(size_t) i] != 0;
+    const bool two = used[1] && used[0];           // 片方だけなら、1段を大きく使う
+    const float row = (all.getBottom() - top) / (two ? 2.0f : 1.0f);
+    for (int k = 0; k < xySlots; ++k)
+    {
+        const float y = top + (two ? row * k : 0.0f);
+        for (int i = 0; i < n;)
+        {
+            const int type = unpackXy (proc.engine.motion[(size_t) k][(size_t) i]).type, from = i;
+            juce::Path line;
+            for (; i < n; ++i)
+            {
+                const auto p = unpackXy (proc.engine.motion[(size_t) k][(size_t) i]);
+                if (p.type != type) break;
+                const juce::Point<float> at (w * (i + 0.5f) / n, y + 4.0f + (1.0f - p.y) * (row - 8.0f));
+                if (i == from) line.startNewSubPath (at); else line.lineTo (at);
+            }
+            if (type < 0) continue;
+            const juce::Rectangle<float> block (w * from / n, y + 1.0f, w * (i - from) / n, row - 2.0f);
+            const auto c = xyColour (type).withMultipliedAlpha (muted ? 0.4f : 1.0f);
+            g.setColour (c.withMultipliedAlpha (0.38f));
+            g.fillRoundedRectangle (block, 3.0f);
+            g.setColour (c);
+            g.fillRect (block.withWidth (juce::jmin (3.0f, block.getWidth())));
+            g.strokePath (line, juce::PathStrokeType (1.4f));
+            g.setColour (muted ? cDim : cText);
+            g.setFont (font (14.0f));
+            if (block.getWidth() > 46.0f) g.drawText (xyNames[type], block.withTrimmedLeft (8), juce::Justification::centredLeft);
+        }
+    }
+    if (! used[0] && ! used[1])
+    {
+        g.setColour (cDim);
+        g.setFont (font (15.0f));
+        g.drawText (proc.engine.recording ? "Move on the pad to record" : "Press Rec, then move on the pad. Your moves appear here", all.withTop (top), juce::Justification::centred);
+    }
+    if (playing >= 0)                              // 再生位置
+    {
+        const float x = w * playing;
+        g.setColour (proc.engine.recording ? juce::Colour (0xffe0503c) : cText);
+        g.fillRect (x - 1.0f, all.getY() + 6, 2.0f, all.getHeight() - 6);
+        juce::Path head;
+        head.addTriangle (x - 6, all.getY() + 2, x + 6, all.getY() + 2, x, all.getY() + 11);
+        g.fillPath (head);
+    }
+}
+
+void XyPad::paint (juce::Graphics& g)
+{
+    g.fillAll (cChrome);
+    for (int k = 0; k < xySlots; ++k) paintPane (g, k);
+    paintTimeline (g);
 }
 
 //==============================================================================
@@ -1625,8 +1731,8 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     linkButton.setColour (juce::TextButton::textColourOnId, cDisplay);
     setup (stepsTab, "Pattern", "Place notes on the grid", [this] { setView (false, false); });
     setup (padsTab, "Pads", "Play the sounds by hand", [this] { setView (true, false); });
-    setup (xyTab, "XY", "Effects for the whole mix, played on a large pad", [this] { setView (proc.padView, ! proc.xyView); });      // もう一度押すと、元のページに戻る
-    setup (xyHold, "Hold", "Keep the effect on after you let go", [this] { proc.xyHold = ! proc.xyHold; if (! proc.xyHold) xyPad.set ("xy_on", 0.0f); updateView(); });
+    setup (xyTab, "FX", "Effects for the whole mix, played on a large pad", [this] { setView (proc.padView, ! proc.xyView); });      // もう一度押すと、元のページに戻る
+    setup (xyHold, "Hold", "Keep the effect on after you let go", [this] { proc.xyHold = ! proc.xyHold; if (! proc.xyHold) for (int k = 0; k < xySlots; ++k) xyPad.set (k, "on", 0.0f); updateView(); });
     setup (rec, "Rec", "Record what you play into the pattern. Undo removes the whole take", [this] { proc.setRecording (! proc.engine.recording); updateView(); });
     setup (click, "Click", "Play each sound to its end, from pads and MIDI", [this] { pads.releaseAll(); proc.engine.holdMode = false; updateView(); });
     setup (hold, "Hold", "Play only while the pad or MIDI key is held down", [this] { pads.releaseAll(); proc.engine.holdMode = true; updateView(); });
@@ -1643,7 +1749,7 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     {
         auto& b = xyButtons[(size_t) i];
         static const char* const tips[] = { "Left closes the low pass, right opens the high pass", "Chop the mix in time with the beat", "Repeat the last moment", "Put the mix in a large space", "Echo in time with the beat", "Sweeping comb filter", "Lower the sample rate and the bits" };
-        setup (b, xyNames[i], tips[i], [this, i] { xyPad.set ("xy_effect", (float) i); updateView(); });
+        setup (b, xyNames[i], tips[i], [this, i] { chooseXy (i); });
         b.setColour (juce::TextButton::buttonColourId, cControl);
         b.setColour (juce::TextButton::buttonOnColourId, sliceColour (i, numXy));
         b.setColour (juce::TextButton::textColourOffId, cDim);
@@ -1726,7 +1832,7 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     body.setSize (W, H);
     open.setBounds (118, 8, 62, 26);
     about.setBounds (564, 8, 58, 26);
-    exportButton.setBounds (676, 8, 70, 26);
+    exportButton.setBounds (628, 8, 70, 26);
     body.addChildComponent (exportPanel);         // いちばん手前に重ねる
     exportPanel.setBounds (0, 0, W, H);
     body.addChildComponent (aboutPanel);
@@ -1737,11 +1843,11 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     zoomIn.setBounds (940, 45, 26, 24);
     overview.setBounds (0, 72, W, 62);
     // 大きな切り替え: 左がレイヤー、右が Pattern / Pads
-    { int x = 14; for (auto* b : { &sampleTab, &sample2Tab, &bassTab, &drumTab }) { const int w = b == &sample2Tab || b == &bassTab ? 84 : 140; b->setBounds (x, 141, w, 38); x += w + 2; } }
+    { int x = 14; for (auto* b : { &sampleTab, &drumTab, &sample2Tab, &bassTab }) { const int w = b == &sample2Tab || b == &bassTab ? 84 : 140; b->setBounds (x, 141, w, 38); x += w + 2; } }
     for (auto* b : { &sample2Tab, &bassTab }) b->getProperties().set ("small", true);
     stepsTab.setBounds (604, 141, 180, 38);
     padsTab.setBounds (786, 141, 180, 38);
-    xyTab.setBounds (628, 8, 42, 26);
+    xyTab.setBounds (704, 8, 44, 26);
     xyPad.setBounds (0, 262, W, H - 262);
     xyHold.setBounds (86, 187, 58, 24);
     slicesBox.setBounds (14, 187, 96, 24);
@@ -1843,6 +1949,25 @@ void KizamiEditor::setView (bool padsOn, bool xyOn)
     updateView();
 }
 
+// 1つなら全面、2つなら左右。選んであるものを押すと外れ、3つめを押すと先に選んだほうと入れ替わる
+void KizamiEditor::chooseXy (int effect)
+{
+    const int a = proc.xyEffect (0), b = proc.xyEffect (1), chosen = a == effect ? 0 : b == effect ? 1 : -1;
+    if (chosen >= 0)
+    {
+        if (a < 0 || b < 0) return;                // 最後の1つは外さない
+        xyPad.set (chosen, "on", 0.0f);
+        xyPad.set (chosen, "effect", (float) numXy);
+        newerSlot = 1 - chosen;
+    }
+    else
+    {
+        newerSlot = a < 0 ? 0 : b < 0 ? 1 : 1 - newerSlot;
+        xyPad.set (newerSlot, "effect", (float) effect);
+    }
+    updateView();
+}
+
 void KizamiEditor::updateView()
 {
     using C = std::initializer_list<juce::Component*>;
@@ -1872,10 +1997,10 @@ void KizamiEditor::updateView()
     for (int i = 0; i < numXy; ++i)
     {
         xyButtons[(size_t) i].setVisible (xy);
-        xyButtons[(size_t) i].setToggleState (juce::roundToInt (proc.params.getRawParameterValue ("xy_effect")->load()) == i, juce::dontSendNotification);
+        xyButtons[(size_t) i].setToggleState (proc.xyEffect (0) == i || proc.xyEffect (1) == i, juce::dontSendNotification);
     }
     barsBox.setBounds (xy ? 152 : 14, xy ? 187 : 324, 92, 24);
-    barsBox.setTooltip (xy ? "Length of the recorded motion" : "Length of this layer. New bars repeat the current pattern");
+    barsBox.setTooltip (xy ? "Length of the timeline. New bars repeat the recorded moves" : "Length of this layer. New bars repeat the current pattern");
     rec.setBounds (14, xy ? 187 : 324, 64, 24);
     rec.setTooltip (xy ? "Record your moves into the loop. Undo removes the whole take" : "Record what you play into the pattern. Undo removes the whole take");
     mute.setTooltip (xy ? "Silence the recorded motion" : "Silence this layer's pattern. MIDI notes still play");
@@ -1883,7 +2008,9 @@ void KizamiEditor::updateView()
     muteAtt = std::make_unique<juce::AudioProcessorValueTreeState::ButtonAttachment> (proc.params, xy ? juce::String ("xy_mute") : KizamiProcessor::prefix[layer] + juce::String ("mute"), mute);
     stepsTab.setToggleState (steps, juce::dontSendNotification);
     padsTab.setToggleState (p, juce::dontSendNotification);
-    xyTab.setColour (juce::TextButton::textColourOffId, cText);
+    xyTab.setColour (juce::TextButton::textColourOffId, juce::Colour (0xffdde3ff));
+    xyTab.setColour (juce::TextButton::buttonColourId, juce::Colour (0xff46548f));     // ほかのボタンと見分けがつく青
+    xyTab.setColour (juce::TextButton::buttonOnColourId, juce::Colour (0xffa3b2f2));
     xyTab.setToggleState (xy, juce::dontSendNotification);
     xyHold.setToggleState (proc.xyHold, juce::dontSendNotification);
     click.setToggleState (! proc.engine.holdMode, juce::dontSendNotification);
@@ -2041,7 +2168,7 @@ void KizamiEditor::timerCallback()
     pads.tick();
     xyPad.tick();
     if (proc.xyView)                               // DAW のオートメーションで替わることもある
-        for (int i = 0; i < numXy; ++i) xyButtons[(size_t) i].setToggleState (juce::roundToInt (proc.params.getRawParameterValue ("xy_effect")->load()) == i, juce::dontSendNotification);
+        for (int i = 0; i < numXy; ++i) xyButtons[(size_t) i].setToggleState (proc.xyEffect (0) == i || proc.xyEffect (1) == i, juce::dontSendNotification);
     if (proc.engine.recording && ! proc.preview && ! proc.hostPlaying) { proc.setRecording (false); refresh(); }   // 止めたら録音も終わる
     tabs.tick();
     filter.tick();

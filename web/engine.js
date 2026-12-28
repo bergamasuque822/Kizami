@@ -7,7 +7,7 @@ const K = {};
 K.HELD = -2;                        // a step joined to the one before it (-1 is a rest)
 K.maxSlices = 32; K.numDrums = 10; K.maxSteps = 256;
 K.drumNames = ['Kick', 'Snare', 'Clap', 'Closed hat', 'Open hat', 'Tom', 'Rim', 'Shaker', 'Crash', 'Ride', 'Splash', 'China'];   // the first ten are the starting rows
-K.drumLevels = [0, -4, -5, -13, -13, -6, -9, -15, -10, -13, -11, -11];
+K.drumLevels = [0, -4, -5, -10, -13, -6, -9, -15, -10, -13, -11, -11];
 K.SAMPLE = 0; K.DRUM = 1; K.BASS = 2; K.SAMPLE2 = 3; K.numLayers = 4;   // the order of the inputs on the audio thread
 K.bassNames = ['Sub', 'Saw', 'Pluck', 'Acid']; K.bassNotes = 24; K.bassLowest = 24;   // two octaves up from C0
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
@@ -32,7 +32,7 @@ const random = seed => {                         // a 48-bit generator in two ha
 // Hats and cymbals. A metal plate rings at many pitches at once, and each dies away at its own speed.
 // Five bands, each a bundle of ringing modes and a fine hiss. Higher bands open up later and fade sooner
 const METALS = [                               // Closed hat, Open hat, Crash, Ride, Splash, China: seconds, strike, grit, [from, to, modes, gain, decay, attack, noise]
-  [0.42, 0.45, 0, [[600, 1800, 10, 0.1, 0.05, 0.0003, 0.1], [1800, 4000, 22, 0.32, 0.07, 0.0003, 0.35], [4000, 7500, 40, 0.8, 0.085, 0.0004, 0.7], [7500, 11500, 44, 1, 0.08, 0.0005, 0.9], [11500, 16500, 36, 0.62, 0.06, 0.0005, 0.8]]],
+  [0.15, 0.45, 0, [[600, 1800, 10, 0.1, 0.016, 0.0003, 0.1], [1800, 4000, 22, 0.32, 0.021, 0.0003, 0.35], [4000, 7500, 40, 0.8, 0.024, 0.0004, 0.7], [7500, 11500, 44, 1, 0.022, 0.0005, 0.9], [11500, 16500, 36, 0.62, 0.018, 0.0005, 0.8]]],
   [1.4, 0.35, 0, [[600, 1800, 10, 0.12, 0.43, 0.0004, 0.1], [1800, 4000, 26, 0.36, 0.45, 0.0006, 0.35], [4000, 7500, 44, 0.85, 0.41, 0.001, 0.65], [7500, 11500, 48, 1, 0.35, 0.0015, 0.85], [11500, 16500, 40, 0.6, 0.32, 0.002, 0.8]]],
   [3.4, 0.4, 0, [[190, 700, 14, 0.2, 1.3, 0.001, 0.05], [700, 2200, 40, 0.55, 1.1, 0.0025, 0.2], [2200, 5000, 60, 1, 0.9, 0.005, 0.45], [5000, 9000, 64, 0.95, 0.66, 0.01, 0.7], [9000, 16000, 56, 0.6, 0.42, 0.016, 0.85]]],
   [3, 0.62, 0, [[330, 1200, 9, 0.24, 1.5, 0.0004, 0.03], [1200, 3000, 15, 0.55, 1.2, 0.0003, 0.08], [3000, 6500, 30, 0.7, 0.85, 0.0003, 0.3], [6500, 11000, 38, 0.55, 0.55, 0.0005, 0.6], [11000, 16000, 26, 0.28, 0.32, 0.0008, 0.8]]],
@@ -438,14 +438,14 @@ K.padDrums = (clips, drums, fx, rate) => clips.map((clip, k) => {
 // ---- the XY page: effects on the whole mix, after the layers. The same sums as MasterFx.cpp ----
 K.xyNames = ['Filter', 'Slicer', 'Loop', 'Reverb', 'Delay', 'Flanger', 'Crush']; K.motionPerBar = 96;
 const [FILTER, SLICER, LOOP, REVERB, DELAY, FLANGER, CRUSH] = K.xyNames.keys();
-const SLICES = [1, 1 / 2, 1 / 3, 1 / 4, 1 / 6, 1 / 8], LOOPS = [1, 0.5, 0.25, 0.125, 0.0625], ECHOES = [0.25, 1 / 3, 0.5, 0.75, 1], PITCHES = [-12, -5, 0, 7, 12];
+const SLICES = [1, 1 / 2, 1 / 3, 1 / 4, 1 / 6, 1 / 8], LOOPS = [2, 1, 0.5, 0.25, 0.125], ECHOES = [0.25, 1 / 3, 0.5, 0.75, 1], PITCHES = [-12, -5, 0, 7, 12];
 const zone = (list, v) => clamp(Math.floor(v * list.length), 0, list.length - 1);
 const lowHz = x => 18000 * Math.pow(80 / 18000, Math.max(0, (0.5 - x) * 2)), highHz = x => 20 * Math.pow(450, Math.max(0, (x - 0.5) * 2)), flangerHz = x => 0.06 * Math.pow(100, x), crushHz = x => 20000 * Math.pow(0.03, x), crushBits = y => 12 - 9.5 * y;
 K.xyX = (type, x) => {
   const hz = f => f >= 1000 ? (f / 1000).toFixed(1) + ' kHz' : Math.round(f) + ' Hz';
   if (type === FILTER) return x < 0.46 ? 'LOW PASS ' + hz(lowHz(x)) : x > 0.54 ? 'HIGH PASS ' + hz(highHz(x)) : 'Off';
   if (type === SLICER) return ['1/4', '1/8', '1/8 T', '1/16', '1/16 T', '1/32'][zone(SLICES, x)];
-  if (type === LOOP) return ['1/4', '1/8', '1/16', '1/32', '1/64'][zone(LOOPS, x)];
+  if (type === LOOP) return ['1/2', '1/4', '1/8', '1/16', '1/32'][zone(LOOPS, x)];
   if (type === REVERB) return (0.9 + 1.9 * (2.6 * x - 0.2)).toFixed(1) + ' s';
   if (type === DELAY) return ['1/16', '1/8 T', '1/8', '1/8 dot', '1/4'][zone(ECHOES, x)];
   return type === FLANGER ? flangerHz(x).toFixed(2) + ' Hz' : hz(crushHz(x));
@@ -465,7 +465,7 @@ K.motionReader = motion => {
   };
 };
 K.master = sr => {
-  const size = Math.ceil(3.1 * sr), pair = n => [new Float32Array(n), new Float32Array(n)], ring = pair(size), grab = pair(size), echo = pair(size), comb = pair(Math.ceil(0.02 * sr) + 4), len = comb[0].length;
+  const size = Math.ceil(6.1 * sr), room = Math.ceil(3.1 * sr), pair = n => [new Float32Array(n), new Float32Array(n)], ring = pair(size), grab = pair(size), echo = pair(room), comb = pair(Math.ceil(0.02 * sr) + 4), len = comb[0].length;
   const gateStep = 1 / (0.006 * sr), follow = 1 - Math.exp(-1 / (0.014 * sr)), sliceCoef = 1 - Math.exp(-1 / (0.0012 * sr)), joinCoef = Math.exp(-1 / (0.0015 * sr)), echoLow = 1 - Math.exp(-TAU * 4500 / sr), echoHigh = 1 - Math.exp(-TAU * 120 / sr), asleep = Math.floor(3.2 * sr);
   const svf = [0, 1, 2, 3].map(() => ({ a: 0, b: 0, a1: 0, a2: 0, a3: 0 })), out = [0, 0], wet = [0, 0], inp = [0, 0], join = [0, 0], last = [0, 0], crushed = [0, 0], tap = [0, 0], damp = [0, 0], cut = [0, 0];
   let now = -1, gate = 0, x = 0.5, y = 0.5, rawX = 0.5, rawY = 0.5, lpX = -1, lpY = -1, damping = 1, slice = 1, ringPos = 0, grabbed = 0, since = 0, loopLength = 0, loopRatio = 1, loopPos = 0, lfo = 0, combPos = 0, crushPhase = 1;
@@ -506,7 +506,7 @@ K.master = sr => {
         const p = beat / SLICES[zone(SLICES, rawX)] + 1e-7;
         slice += ((p - Math.floor(p) < 0.92 - 0.77 * y ? 1 : 0) - slice) * sliceCoef; wet[0] *= slice; wet[1] *= slice;
       } else if (now === LOOP) {
-        if (grabbed < Math.min(size, Math.round(spb))) { grab[0][grabbed] = l; grab[1][grabbed] = r; grabbed++; }
+        if (grabbed < Math.min(size, Math.round(2 * spb))) { grab[0][grabbed] = l; grab[1][grabbed] = r; grabbed++; }
         const length = clamp(Math.round(LOOPS[zone(LOOPS, rawX)] * spb), 8, size), ratio = Math.pow(2, PITCHES[zone(PITCHES, rawY)] / 12);
         let jump = length !== loopLength || ratio !== loopRatio; loopLength = length; loopRatio = ratio;
         if (since >= length) {
@@ -543,17 +543,17 @@ K.master = sr => {
     }
     if (toEcho > 0 || echoQuiet < asleep) {
       if (now === DELAY && gate > 0) { echoBack = 0.2 + 0.52 * y; echoZone = zone(ECHOES, rawX); }
-      const want = clamp(Math.round(ECHOES[echoZone] * spb), 1, size - 1);
+      const want = clamp(Math.round(ECHOES[echoZone] * spb), 1, room - 1);
       if (echoFade >= 1 && want !== echoTime) { echoOld = echoTime; echoTime = want; echoFade = echoQuiet >= asleep || !echoOld ? 1 : 0; }
       echoFade = Math.min(1, echoFade + 1 / (0.025 * sr));
       for (let ch = 0; ch < 2; ch++) {
-        const v = echo[ch][(echoPos - echoTime + size) % size];
-        tap[ch] = echoFade < 1 ? echo[ch][(echoPos - echoOld + size) % size] * (1 - echoFade) + v * echoFade : v;
+        const v = echo[ch][(echoPos - echoTime + room) % room];
+        tap[ch] = echoFade < 1 ? echo[ch][(echoPos - echoOld + room) % room] * (1 - echoFade) + v * echoFade : v;
         damp[ch] += (tap[ch] - damp[ch]) * echoLow; cut[ch] += (damp[ch] - cut[ch]) * echoHigh;
       }
       echo[0][echoPos] = 0.5 * (l + r) * toEcho + (damp[1] - cut[1]) * echoBack;    // from side to side
       echo[1][echoPos] = (damp[0] - cut[0]) * echoBack;
-      if (++echoPos === size) echoPos = 0;
+      if (++echoPos === room) echoPos = 0;
       echoQuiet = toEcho > 0 || Math.abs(tap[0]) + Math.abs(tap[1]) > 1e-5 ? 0 : echoQuiet + 1;
       out[0] += 0.9 * tap[0]; out[1] += 0.9 * tap[1];
     }
@@ -563,14 +563,14 @@ K.master = sr => {
 
 K.limit = x => { const a = Math.abs(x); return a <= 0.85 ? x : Math.sign(x) * (0.85 + 0.149 * Math.tanh((a - 0.85) / 0.149)); };
 // Layers may have different lengths: each repeats until the longest common loop is full
-// xy: { motion, held } with the length of the loop in bars. Two laps again, so the tails wrap round
+// xy: { motion, held }, one entry of each for the left and the right effect, with the length of the loop in bars. Two laps again, so the tails wrap round
 K.mix = (layers, N, xy, bars, rate) => {
-  const L = new Float32Array(N), R = new Float32Array(N), fx = xy ? K.master(rate) : null, read = xy && K.motionReader(xy.motion);
+  const L = new Float32Array(N), R = new Float32Array(N), fx = xy ? xy.motion.map((m, k) => ({ run: K.master(rate), read: K.motionReader(m), held: xy.held[k] })) : [];
   let peak = 0;
   for (let i = xy ? -N : 0; i < N; i++) {
     let l = 0, r = 0;
     for (const y of layers) { const k = (i + N) % y.L.length; l += y.L[k]; r += y.R[k]; }
-    if (xy) { const at = (i + N) / N * bars, w = fx(l, r, xy.held || read(at * K.motionPerBar + 1e-7), at * 4, N / bars / 4); l = w[0]; r = w[1]; }
+    if (xy) { const at = (i + N) / N * bars; for (const f of fx) { const w = f.run(l, r, f.held || f.read(at * K.motionPerBar + 1e-7), at * 4, N / bars / 4); l = w[0]; r = w[1]; } }
     if (i < 0) continue;
     peak = Math.max(peak, Math.abs(l), Math.abs(r));
     L[i] = K.limit(l); R[i] = K.limit(r);
@@ -662,15 +662,15 @@ if (typeof registerProcessor === 'function') registerProcessor('kizami-fx', clas
     super();
     this.layers = o.processorOptions.fx.map(p => ({ fx: K.chain(sampleRate, p, true), L: new Float32Array(128), R: new Float32Array(128), quiet: Infinity }));
     this.clock = null; this.next = null;
-    this.master = K.master(sampleRate); this.xy = { type: -1, x: 0.5, y: 0.5 }; this.read = null; this.beat = 0; this.bar = 2;
+    this.masters = [0, 1].map(() => ({ run: K.master(sampleRate), xy: { type: -1, x: 0.5, y: 0.5 }, read: null })); this.beat = 0; this.bar = 2;
     this.bass = []; this.tune = 1;                // bass notes played by hand
     const heard = p => { this.tune = tuneOf(p[K.BASS]); };
     heard(o.processorOptions.fx);
     this.port.onmessage = ({ data: m }) => {
       if (m.fx) { m.fx.forEach((p, i) => this.layers[i].fx.set(p)); heard(m.fx); }
-      if (m.xy) this.xy = m.xy;
+      if (m.xy) m.xy.forEach((p, k) => { this.masters[k].xy = p; });
       if (m.tempo) this.bar = m.tempo;
-      if ('motion' in m) this.read = m.motion && K.motionReader(m.motion);
+      if ('motion' in m) this.masters.forEach((f, k) => { f.read = m.motion && K.motionReader(m.motion[k]); });
       if (m.off || m.note) for (const v of this.bass) v.left = 0;
       if (m.note) this.bass.push({ voice: K.bassVoice(m.note.sound, K.bassLowest + m.note.pitch, sampleRate), left: m.note.time < 0 ? Infinity : Math.round(m.note.time * sampleRate), env: 0 }); if ('clock' in m) { if (!m.clock) this.clock = null; this.next = m.clock; }
     };
@@ -694,11 +694,15 @@ if (typeof registerProcessor === 'function') registerProcessor('kizami-fx', clas
     });
     const pads = inputs[K.numLayers];            // pads arrive here with their own effects already on
     if (pads && pads.length) for (let i = 0; i < l.length; i++) { l[i] += pads[0][i]; if (r !== l) r[i] += (pads[1] || pads[0])[i]; }
-    const bar = c ? c.bar : this.bar, beats = 4 / bar / sampleRate, held = this.xy.type >= 0 || !c || !this.read, start = c ? (now - c.t0) / bar * 4 : this.beat;
-    for (let i = 0; i < l.length; i++) {
-      const beat = start + i * beats, w = this.master(l[i], r[i], held ? this.xy : this.read(beat / 4 * K.motionPerBar + 1e-7), beat, 1 / beats);
-      if (r === l) l[i] = K.limit(0.5 * (w[0] + w[1])); else { l[i] = K.limit(w[0]); r[i] = K.limit(w[1]); }
+    const bar = c ? c.bar : this.bar, beats = 4 / bar / sampleRate, start = c ? (now - c.t0) / bar * 4 : this.beat;
+    for (const f of this.masters) {              // the left effect, then the right one
+      const held = f.xy.type >= 0 || !c || !f.read;
+      for (let i = 0; i < l.length; i++) {
+        const beat = start + i * beats, w = f.run(l[i], r[i], held ? f.xy : f.read(beat / 4 * K.motionPerBar + 1e-7), beat, 1 / beats);
+        if (r === l) l[i] = 0.5 * (w[0] + w[1]); else { l[i] = w[0]; r[i] = w[1]; }
+      }
     }
+    for (let i = 0; i < l.length; i++) { l[i] = K.limit(l[i]); if (r !== l) r[i] = K.limit(r[i]); }
     this.beat = c ? 0 : this.beat + l.length * beats;
     return true;
   }

@@ -5,7 +5,7 @@
 <meta charset="utf-8">
 <title>Kizami</title>
 <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 512 512%22%3E%3Cdefs%3E%3ClinearGradient id=%22b%22 x2=%220%22 y2=%221%22%3E%3Cstop stop-color=%22%2330353d%22/%3E%3Cstop offset=%221%22 stop-color=%22%23121417%22/%3E%3C/linearGradient%3E%3CclipPath id=%22u%22%3E%3Cpath d=%22M-60-60H600V159L-60 327z%22/%3E%3C/clipPath%3E%3CclipPath id=%22l%22%3E%3Cpath d=%22M-60 572H600V185L-60 353z%22/%3E%3C/clipPath%3E%3C/defs%3E%3Crect x=%228%22 y=%228%22 width=%22496%22 height=%22496%22 rx=%22108%22 fill=%22url(%23b)%22/%3E%3Cg transform=%22translate(16 -4.0)%22%3E%3Cg clip-path=%22url(%23u)%22 fill=%22%23e2b04a%22%3E%3Crect x=%2270%22 y=%22158%22 width=%2260%22 height=%22196%22 rx=%2212%22/%3E%3Crect x=%22148%22 y=%22116%22 width=%2260%22 height=%22280%22 rx=%2212%22/%3E%3Crect x=%22226%22 y=%2280%22 width=%2260%22 height=%22352%22 rx=%2212%22/%3E%3Crect x=%22304%22 y=%22124%22 width=%2260%22 height=%22264%22 rx=%2212%22/%3E%3Crect x=%22382%22 y=%22161%22 width=%2260%22 height=%22190%22 rx=%2212%22/%3E%3C/g%3E%3C/g%3E%3Cg transform=%22translate(-16 4.0)%22%3E%3Cg clip-path=%22url(%23l)%22 fill=%22%23e9e6df%22%3E%3Crect x=%2270%22 y=%22158%22 width=%2260%22 height=%22196%22 rx=%2212%22/%3E%3Crect x=%22148%22 y=%22116%22 width=%2260%22 height=%22280%22 rx=%2212%22/%3E%3Crect x=%22226%22 y=%2280%22 width=%2260%22 height=%22352%22 rx=%2212%22/%3E%3Crect x=%22304%22 y=%22124%22 width=%2260%22 height=%22264%22 rx=%2212%22/%3E%3Crect x=%22382%22 y=%22161%22 width=%2260%22 height=%22190%22 rx=%2212%22/%3E%3C/g%3E%3C/g%3E%3C/svg%3E">
-<meta name="claude:search" content="Kizami is a beat maker for phones, laid out for landscape. Open a recording, pick a few seconds, chop it into slices and place them on a step grid. Layer a second recording, a bass line and drums on top, each with its own effects and its own number of bars and steps. An XY pad plays effects on the whole mix. It has playable pads that record into the pattern, plays the loop and exports WAV or MP3. Dark sampler and groovebox look with waveforms, a step sequencer and a filter curve.">
+<meta name="claude:search" content="Kizami is a beat maker for phones, laid out for landscape. Open a recording, pick a few seconds, chop it into slices and place them on a step grid. Layer a second recording, a bass line and drums on top, each with its own effects and its own number of bars and steps. An FX page with an XY pad plays up to two effects on the whole mix. It has playable pads that record into the pattern, plays the loop and exports WAV or MP3. Dark sampler and groovebox look with waveforms, a step sequencer and a filter curve.">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Barlow:wght@500;600&display=swap">
@@ -83,12 +83,14 @@ canvas{display:block;width:100%;background:var(--display);touch-action:pan-y;use
 #allNotes[aria-pressed=true]{background:var(--accent);color:var(--display)}
 .tabs{gap:2px}
 .tabs .layer{padding:0 8px}
-#viewXy[aria-pressed=true]{background:var(--text);color:var(--display)}
+#viewXy{background:#46548f!important;color:#dde3ff}
+#viewXy[aria-pressed=true]{background:#a3b2f2!important;color:var(--display)}
 .tabs #tabSample2,.tabs #tabBass{font-size:12px!important;padding:0 5px;flex-grow:0!important}
 .tabs #mute{margin-left:4px;padding:0 8px}
 @media (max-width:759px){.tabs button{font-size:14px}.tabs .arrow{width:34px!important}.tabs .grow{display:none}.tabs{padding:4px 6px!important}}
 @media (max-width:411px){.tabs .layer{padding:0 5px;font-size:13.5px}.tabs #mute{padding:0 6px;margin-left:2px}.tabs .arrow{width:30px!important}}
 @media (orientation:portrait) and (max-width:759px){.tabs .layer{flex:1 0 auto}}
+@media (max-width:349px){.tabs .layer{padding:0 3px;font-size:12.5px}.tabs #tabSample2,.tabs #tabBass{font-size:11.5px!important;padding:0 3px}.tabs .arrow{width:24px!important}.tabs #mute{padding:0 4px;margin-left:0;font-size:12.5px}.tabs{padding:4px!important}.bar1{padding:4px 6px!important}.bar1 button,.bar1 .file{padding:0 8px}#play{min-width:52px}#bpm{width:44px}}
 @media (orientation:landscape) and (max-width:719px){.tabs .layer{padding:0 5px;font-size:13.5px}.tabs .arrow{width:26px!important}.tabs #mute{padding:0 6px}.bar1 .row .dim{display:none}.bar1{gap:4px;padding-right:2px!important}#play{min-width:58px}#bpm{width:48px}#bassKey{flex:1.5}#bassTools select{padding-left:6px;padding-right:17px;background-position:right 5px center}#bassTools .plain{padding:0 3px}}
 .tabs #mute{background:var(--ctl);color:var(--text)}
 .tabs #mute[aria-pressed=true]{background:var(--mute);color:#fff}
@@ -102,10 +104,10 @@ canvas{display:block;width:100%;background:var(--display);touch-action:pan-y;use
     <span id="info" class="grow dim" role="status"></span>
     <label class="row" style="padding:0;gap:4px;flex:none"><input id="bpm" type="number" inputmode="decimal" min="40" max="220" step="0.1" value="120" aria-label="Tempo"><span class="dim">BPM</span></label>
     <button id="aboutTop" class="only">About</button>
-    <button id="viewXy" aria-pressed="false">XY</button>
-    <button id="openExport">Export</button>
+        <button id="openExport">Export</button>
+    <button id="viewXy" aria-pressed="false">FX</button>
   </div>
-  <div class="row tabs"><button class="layer" id="tabSample" aria-pressed="true">Sample</button><button class="layer" id="tabSample2" aria-pressed="false">Sample2</button><button class="layer" id="tabBass" aria-pressed="false">Bass</button><button class="layer" id="tabDrums" aria-pressed="false">Drums</button><span class="grow"></span><button id="undo" class="arrow" aria-label="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4.5 10H14a5 5 0 0 1 0 10h-3"/></svg><span class="only">Undo</span></button><button id="redo" class="arrow" aria-label="Redo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 5 5-5 5M19.500 10H10a5 5 0 0 0 0 10h3"/></svg><span class="only">Redo</span></button><button id="mute" aria-pressed="false">MUTE</button></div>
+  <div class="row tabs"><button class="layer" id="tabSample" aria-pressed="true">Sample</button><button class="layer" id="tabDrums" aria-pressed="false">Drums</button><button class="layer" id="tabSample2" aria-pressed="false">Sample2</button><button class="layer" id="tabBass" aria-pressed="false">Bass</button><span class="grow"></span><button id="undo" class="arrow" aria-label="Undo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 4 10l5 5M4.5 10H14a5 5 0 0 1 0 10h-3"/></svg><span class="only">Undo</span></button><button id="redo" class="arrow" aria-label="Redo"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 5 5 5-5 5M19.500 10H10a5 5 0 0 0 0 10h3"/></svg><span class="only">Redo</span></button><button id="mute" aria-pressed="false">MUTE</button></div>
 </header>
 <div class="body">
 <main id="main">
@@ -314,7 +316,7 @@ html.deskpage body{background:#121417;overflow:auto}
 .app.desk .bar1 .file{position:absolute!important;left:calc(var(--x)*118)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*62)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #info{position:absolute!important;left:calc(var(--x)*190)!important;top:calc(var(--y)*0)!important;width:calc(var(--x)*366)!important;height:calc(var(--y)*42)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;line-height:calc(var(--y)*42);font-size:calc(var(--u)*16);color:var(--text);}
 .app.desk #aboutTop{position:absolute!important;left:calc(var(--x)*564)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*58)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:inline-flex;}
-.app.desk #openExport{position:absolute!important;left:calc(var(--x)*676)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*70)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #openExport{position:absolute!important;left:calc(var(--x)*628)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*70)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk .bar1 label.row{position:absolute!important;left:calc(var(--x)*750)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*104)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;justify-content:flex-end;}
 .app.desk #play{position:absolute!important;left:calc(var(--x)*868)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*98)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;font-weight:500;background:var(--ctl);color:var(--text);}
 .app.desk #selLabel{position:absolute!important;left:calc(var(--x)*14)!important;top:calc(var(--y)*42)!important;width:calc(var(--x)*60)!important;height:calc(var(--y)*30)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:flex!important;align-items:center;white-space:nowrap;font-weight:600;}
@@ -323,15 +325,15 @@ html.deskpage body{background:#121417;overflow:auto}
 .app.desk #zoomIn{position:absolute!important;left:calc(var(--x)*940)!important;top:calc(var(--y)*45)!important;width:calc(var(--x)*26)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;display:inline-flex;}
 .app.desk #overview{position:absolute!important;left:calc(var(--x)*0)!important;top:calc(var(--y)*72)!important;width:calc(var(--x)*980)!important;height:calc(var(--y)*62)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #tabSample{position:absolute!important;left:calc(var(--x)*14)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*140)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #tabSample2{position:absolute!important;left:calc(var(--x)*156)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*84)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #tabBass{position:absolute!important;left:calc(var(--x)*242)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*84)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #tabDrums{position:absolute!important;left:calc(var(--x)*328)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*140)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #tabSample2{position:absolute!important;left:calc(var(--x)*298)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*84)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #tabBass{position:absolute!important;left:calc(var(--x)*384)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*84)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #tabDrums{position:absolute!important;left:calc(var(--x)*156)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*140)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #bassSound{position:absolute!important;left:calc(var(--x)*14)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*96)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #bassKey{position:absolute!important;left:calc(var(--x)*120)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*112)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #allNotes{position:absolute!important;left:calc(var(--x)*240)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*84)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #viewPattern{position:absolute!important;left:calc(var(--x)*604)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*180)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #viewPads{position:absolute!important;left:calc(var(--x)*786)!important;top:calc(var(--y)*141)!important;width:calc(var(--x)*180)!important;height:calc(var(--y)*38)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
-.app.desk #viewXy{position:absolute!important;left:calc(var(--x)*628)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*42)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
+.app.desk #viewXy{position:absolute!important;left:calc(var(--x)*704)!important;top:calc(var(--y)*8)!important;width:calc(var(--x)*42)!important;height:calc(var(--y)*26)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #xyRec{position:absolute!important;left:calc(var(--x)*14)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*64)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #xyHold{position:absolute!important;left:calc(var(--x)*86)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*58)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
 .app.desk #xyBars{position:absolute!important;left:calc(var(--x)*152)!important;top:calc(var(--y)*187)!important;width:calc(var(--x)*92)!important;height:calc(var(--y)*24)!important;min-width:0!important;min-height:0!important;max-width:none!important;margin:0!important;}
@@ -407,7 +409,7 @@ html.deskpage body{background:#121417;overflow:auto}
 .app.desk #xyRec,.app.desk #xyHold,.app.desk #xyFx button{background:var(--ctl)}.app.desk #xyRec[aria-pressed=true]{background:var(--mute)}.app.desk #xyHold[aria-pressed=true]{background:var(--accent)}.app.desk #xyFx button[aria-pressed=true]{background:var(--c)}
 .app.desk .views,.app.desk .head{background:none;border:0}
 .app.desk .tabs .arrow,.app.desk #shuffle,.app.desk #clear,.app.desk #link[aria-pressed=false],.app.desk #aboutTop,.app.desk #openExport,.app.desk .file{background:none}
-.app.desk #openExport,.app.desk #aboutTop,.app.desk .bar1 .file,.app.desk #viewXy[aria-pressed=false]{background:#282b30}
+.app.desk #openExport,.app.desk #aboutTop,.app.desk .bar1 .file{background:#282b30}
 .app.desk #pages button{flex:none!important;height:100%;min-width:calc(var(--x)*32)!important;padding:0 calc(var(--u)*6)!important;border-bottom-width:2px;background:var(--ctl)}
 .app.desk #pages button[aria-pressed=true]{background:var(--hi)}
 .app.desk .gridWrap .rail{width:calc(var(--x)*14)}
@@ -427,12 +429,12 @@ html.deskpage body{background:#121417;overflow:auto}
   <div style="display:flex;justify-content:flex-end;gap:8px"><button class="plain" id="openAbout" style="margin-right:auto;padding-left:0">About</button><button class="plain" id="exClose">Close</button><button id="save">Render</button></div>
 </dialog>
 <dialog id="about" aria-label="About Kizami">
-  <div><b style="font-weight:600">Kizami 0.13.0</b> <span class="dim">Free software, GPL v3. No warranty.</span></div>
+  <div><b style="font-weight:600">Kizami 0.14.0</b> <span class="dim">Free software, GPL v3. No warranty.</span></div>
   <div id="aboutText" tabindex="0"></div>
   <div style="display:flex;justify-content:flex-end"><button id="aboutClose">Close</button></div>
 </dialog>
 <div id="menu" role="menu" hidden></div>
-<script src="engine.js?v=9bd3ede1"></script>
-<script src="app.js?v=9bd3ede1"></script>
+<script src="engine.js?v=3ea312c5"></script>
+<script src="app.js?v=3ea312c5"></script>
 </body>
 </html>

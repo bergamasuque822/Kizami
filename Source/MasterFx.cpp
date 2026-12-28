@@ -8,7 +8,7 @@ namespace kizami
 const char* const xyNames[numXy] = { "Filter", "Slicer", "Loop", "Reverb", "Delay", "Flanger", "Crush" };
 static constexpr double tau = juce::MathConstants<double>::twoPi;
 static const double slicerBeats[] = { 1.0, 0.5, 1.0 / 3.0, 0.25, 1.0 / 6.0, 0.125 };
-static const double loopBeats[]   = { 1.0, 0.5, 0.25, 0.125, 0.0625 };
+static const double loopBeats[]   = { 2.0, 1.0, 0.5, 0.25, 0.125 };
 static const double delayBeats[]  = { 0.25, 1.0 / 3.0, 0.5, 0.75, 1.0 };
 static const double loopPitch[]   = { -12.0, -5.0, 0.0, 7.0, 12.0 };
 template <size_t N> static int zone (const double (&)[N], double v) { return juce::jlimit (0, (int) N - 1, (int) (v * (double) N)); }
@@ -16,7 +16,7 @@ template <size_t N> static int zone (const double (&)[N], double v) { return juc
 juce::String xyDescribeX (int type, double x)
 {
     static const char* const slicer[] = { "1/4", "1/8", "1/8 T", "1/16", "1/16 T", "1/32" };
-    static const char* const loop[]   = { "1/4", "1/8", "1/16", "1/32", "1/64" };
+    static const char* const loop[]   = { "1/2", "1/4", "1/8", "1/16", "1/32" };
     static const char* const delay[]  = { "1/16", "1/8 T", "1/8", "1/8 dot", "1/4" };
     auto hz = [] (double f) { return f >= 1000 ? juce::String (f / 1000, 1) + " kHz" : juce::String (juce::roundToInt (f)) + " Hz"; };
     switch (type)
@@ -57,11 +57,11 @@ void Engine::Master::prepare (double rate)
 {
     *this = {};
     sr = rate;
-    const auto size = (size_t) std::ceil (3.1 * sr);       // 20 BPM の1拍まで
+    const auto size = (size_t) std::ceil (3.1 * sr), longest = (size_t) std::ceil (6.1 * sr);       // 20 BPM の1拍と2拍まで
     for (int c = 0; c < 2; ++c)
     {
-        ring[c].assign (size, 0.0f);
-        grab[c].assign (size, 0.0f);
+        ring[c].assign (longest, 0.0f);
+        grab[c].assign (longest, 0.0f);
         echo[c].assign (size, 0.0f);
         comb[c].assign ((size_t) std::ceil (0.02 * sr) + 4, 0.0f);
     }
@@ -156,7 +156,7 @@ void Engine::Master::tick (float& l, float& r, const XyPoint& c, double beat, do
             }
             case xyLoop:
             {
-                const int most = juce::jmin (size, (int) std::llround (samplesPerBeat));
+                const int most = juce::jmin (size, (int) std::llround (2.0 * samplesPerBeat));
                 if (grabbed < most) { for (int ch = 0; ch < 2; ++ch) grab[ch][(size_t) grabbed] = (float) in[ch]; ++grabbed; }
                 const int length = juce::jlimit (8, size, (int) std::llround (loopBeats[zone (loopBeats, rawX)] * samplesPerBeat));
                 const double ratio = std::pow (2.0, loopPitch[zone (loopPitch, rawY)] / 12.0);
@@ -233,21 +233,22 @@ void Engine::Master::tick (float& l, float& r, const XyPoint& c, double beat, do
     }
     if (toEcho > 0.0 || echoQuiet < asleep)
     {
+        const int room = (int) echo[0].size();
         if (now == xyDelay && gate > 0.0) { echoBack = 0.2 + 0.52 * y; echoZone = zone (delayBeats, rawX); }
-        const int want = juce::jlimit (1, size - 1, (int) std::llround (delayBeats[echoZone] * samplesPerBeat));
+        const int want = juce::jlimit (1, room - 1, (int) std::llround (delayBeats[echoZone] * samplesPerBeat));
         if (echoFade >= 1.0 && want != echoTime) { echoOld = echoTime; echoTime = want; echoFade = echoQuiet >= asleep || echoOld == 0 ? 1.0 : 0.0; }
         echoFade = juce::jmin (1.0, echoFade + 1.0 / (0.025 * sr));
         double tap[2];
         for (int ch = 0; ch < 2; ++ch)
         {
-            auto read = [&] (int time) { return (double) echo[ch][(size_t) ((echoPos - time + size) % size)]; };
+            auto read = [&] (int time) { return (double) echo[ch][(size_t) ((echoPos - time + room) % room)]; };
             tap[ch] = echoFade < 1.0 ? read (echoOld) * (1.0 - echoFade) + read (echoTime) * echoFade : read (echoTime);
             echoDamp[ch] += (tap[ch] - echoDamp[ch]) * echoLow;
             echoCut[ch] += (echoDamp[ch] - echoCut[ch]) * echoHigh;
         }
         echo[0][(size_t) echoPos] = (float) (0.5 * (in[0] + in[1]) * toEcho + (echoDamp[1] - echoCut[1]) * echoBack);     // 左右に跳ねる
         echo[1][(size_t) echoPos] = (float) ((echoDamp[0] - echoCut[0]) * echoBack);
-        if (++echoPos == size) echoPos = 0;
+        if (++echoPos == room) echoPos = 0;
         echoQuiet = toEcho > 0.0 || std::abs (tap[0]) + std::abs (tap[1]) > 1.0e-5 ? 0 : echoQuiet + 1;
         out[0] += 0.9 * tap[0];
         out[1] += 0.9 * tap[1];

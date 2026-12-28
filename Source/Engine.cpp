@@ -82,7 +82,7 @@ std::vector<Onset> findOnsets (const Clip& clip)
 //==============================================================================
 const char* const drumNames[numSounds] = { "Kick", "Snare", "Clap", "Closed hat", "Open hat", "Tom", "Rim", "Shaker",
                                           "Crash", "Ride", "Splash", "China" };
-const float drumDefaultLevels[numSounds] = { 0.0f, -4.0f, -5.0f, -13.0f, -13.0f, -6.0f, -9.0f, -15.0f,
+const float drumDefaultLevels[numSounds] = { 0.0f, -4.0f, -5.0f, -10.0f, -13.0f, -6.0f, -9.0f, -15.0f,
                                                -10.0f, -13.0f, -11.0f, -11.0f };
 
 // ハイハットとシンバル。金属の板は、たくさんの高さで別々に鳴り、それぞれ違う速さで消えていく。
@@ -91,7 +91,7 @@ struct MetalBand { double from, to; int modes; double gain, decay, attack, noise
 struct Metal { double seconds, strike, grit; std::array<MetalBand, 5> bands; };
 static const Metal metals[] =                      // Closed hat, Open hat, Crash, Ride, Splash, China
 {
-    { 0.42, 0.45, 0.0, {{ { 600.0, 1800.0, 10, 0.1, 0.05, 0.0003, 0.1 }, { 1800.0, 4000.0, 22, 0.32, 0.07, 0.0003, 0.35 }, { 4000.0, 7500.0, 40, 0.8, 0.085, 0.0004, 0.7 }, { 7500.0, 11500.0, 44, 1.0, 0.08, 0.0005, 0.9 }, { 11500.0, 16500.0, 36, 0.62, 0.06, 0.0005, 0.8 } }} },
+    { 0.15, 0.45, 0.0, {{ { 600.0, 1800.0, 10, 0.1, 0.016, 0.0003, 0.1 }, { 1800.0, 4000.0, 22, 0.32, 0.021, 0.0003, 0.35 }, { 4000.0, 7500.0, 40, 0.8, 0.024, 0.0004, 0.7 }, { 7500.0, 11500.0, 44, 1.0, 0.022, 0.0005, 0.9 }, { 11500.0, 16500.0, 36, 0.62, 0.018, 0.0005, 0.8 } }} },
     { 1.4, 0.35, 0.0, {{ { 600.0, 1800.0, 10, 0.12, 0.43, 0.0004, 0.1 }, { 1800.0, 4000.0, 26, 0.36, 0.45, 0.0006, 0.35 }, { 4000.0, 7500.0, 44, 0.85, 0.41, 0.001, 0.65 }, { 7500.0, 11500.0, 48, 1.0, 0.35, 0.0015, 0.85 }, { 11500.0, 16500.0, 40, 0.6, 0.32, 0.002, 0.8 } }} },
     { 3.4, 0.4, 0.0, {{ { 190.0, 700.0, 14, 0.2, 1.3, 0.001, 0.05 }, { 700.0, 2200.0, 40, 0.55, 1.1, 0.0025, 0.2 }, { 2200.0, 5000.0, 60, 1.0, 0.9, 0.005, 0.45 }, { 5000.0, 9000.0, 64, 0.95, 0.66, 0.01, 0.7 }, { 9000.0, 16000.0, 56, 0.6, 0.42, 0.016, 0.85 } }} },
     { 3.0, 0.62, 0.0, {{ { 330.0, 1200.0, 9, 0.24, 1.5, 0.0004, 0.03 }, { 1200.0, 3000.0, 15, 0.55, 1.2, 0.0003, 0.08 }, { 3000.0, 6500.0, 30, 0.7, 0.85, 0.0003, 0.3 }, { 6500.0, 11000.0, 38, 0.55, 0.55, 0.0005, 0.6 }, { 11000.0, 16000.0, 26, 0.28, 0.32, 0.0008, 0.8 } }} },
@@ -270,7 +270,7 @@ Engine::Engine()
     for (int l : { (int) sampleLayer, (int) bassLayer, (int) sample2Layer }) for (auto& s : lane (l).steps) s = -1;
     for (auto& sc : scopes) for (auto& s : sc.data) s = 0.0f;
     for (auto& track : drumSteps) for (auto& s : track) s = 0;
-    for (auto& m : motion) m = 0;
+    for (auto& track : motion) for (auto& m : track) m = 0;
     for (int i = 0; i < numDrums; ++i) { drumLevelDb[(size_t) i] = drumDefaultLevels[i]; drumTune[(size_t) i] = 0.0f; }
 }
 
@@ -283,7 +283,7 @@ void Engine::prepare (double sampleRate)
     for (auto& v : bass.voices) v = {};
     for (auto& t : drumVoices) for (auto& v : t) v = {};
     for (auto& c : chains) c.prepare (sr);
-    master.prepare (sr);
+    for (auto& m : masters) m.prepare (sr);
     freeBeat = 0;
     work.setSize (2 * numLayers, 512);
     quiet.fill (0);
@@ -816,34 +816,39 @@ void Engine::renderDrums (float* l, float* r, int n, const LayerParams& p)
 void Engine::applyMaster (float* l, float* r, int n, const EngineParams& p, const Transport& t, bool rec)
 {
     const double perSample = t.bpm / 60.0 / sr, samplesPerBeat = 1.0 / perSample;
-    const int total = juce::jlimit (1, maxBars, motionBars.load()) * motionPerBar;
+    const int total = juce::jlimit (1, maxMotionBars, motionBars.load()) * motionPerBar;
     const double perPoint = t.barLength / motionPerBar, start = std::llround (t.barStart / t.barLength) * (double) motionPerBar + (t.ppq - t.barStart) / perPoint;
     auto wrap = [total] (juce::int64 i) { return (size_t) (((i % total) + total) % total); };
 
-    if (rec && p.xy.type >= 0)                    // このブロックで通る点を、今の位置で書き換える
+    for (size_t slot = 0; slot < xySlots; ++slot)
     {
-        const auto packed = packXy (p.xy);
-        const auto end = (juce::int64) std::floor (start + n * perSample / perPoint);
-        for (auto i = (juce::int64) std::floor (start); i <= end; ++i) motion[wrap (i)] = packed;
-        recorded = true;
-    }
-    XyPoint c = p.xy, from, to;
-    juce::int64 loaded = std::numeric_limits<juce::int64>::min();
-    const bool plays = p.xy.type < 0 && t.running && ! p.xyMute;
-    for (int i = 0; i < n; ++i)
-    {
-        if (plays)                                // 記録した動きを、点と点の間をならしながら読む
+        auto& track = motion[slot];
+        const auto& live = p.xy[slot];
+        if (rec && live.type >= 0)                // このブロックで通る点を、今の位置で書き換える
         {
-            const double at = start + i * perSample / perPoint + 1.0e-7;
-            const auto k = (juce::int64) std::floor (at);
-            if (k != loaded) { loaded = k; from = unpackXy (motion[wrap (k)]); to = unpackXy (motion[wrap (k + 1)]); }
-            c = from;
-            if (from.type >= 0 && from.type == to.type) { const float f = (float) (at - (double) k); c.x += (to.x - from.x) * f; c.y += (to.y - from.y) * f; }
+            const auto packed = packXy (live);
+            const auto end = (juce::int64) std::floor (start + n * perSample / perPoint);
+            for (auto i = (juce::int64) std::floor (start); i <= end; ++i) track[wrap (i)] = packed;
+            recorded = true;
         }
-        master.tick (l[i], r[i], c, t.running ? t.ppq + i * perSample : freeBeat + i * perSample, samplesPerBeat);
+        XyPoint c = live, from, to;
+        juce::int64 loaded = std::numeric_limits<juce::int64>::min();
+        const bool plays = live.type < 0 && t.running && ! p.xyMute;
+        for (int i = 0; i < n; ++i)
+        {
+            if (plays)                            // 記録した動きを、点と点の間をならしながら読む
+            {
+                const double at = start + i * perSample / perPoint + 1.0e-7;
+                const auto k = (juce::int64) std::floor (at);
+                if (k != loaded) { loaded = k; from = unpackXy (track[wrap (k)]); to = unpackXy (track[wrap (k + 1)]); }
+                c = from;
+                if (from.type >= 0 && from.type == to.type) { const float f = (float) (at - (double) k); c.x += (to.x - from.x) * f; c.y += (to.y - from.y) * f; }
+            }
+            masters[slot].tick (l[i], r[i], c, t.running ? t.ppq + i * perSample : freeBeat + i * perSample, samplesPerBeat);
+        }
+        shownXy[slot] = packXy (c);
     }
     freeBeat = t.running ? 0.0 : freeBeat + n * perSample;
-    shownXy = packXy (c);
     shownMotion = t.running ? (float) ((start - std::floor (start / total) * total) / total) : -1.0f;
 }
 

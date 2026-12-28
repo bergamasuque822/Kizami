@@ -76,7 +76,7 @@ public:
         std::array<int, kizami::numLayers> bars { 1, 1, 1, 1 }, perBar { 16, 16, 16, 16 };
         std::vector<int> steps, bass, steps2;                        // 切れ端の番号か音の高さ, rest, held
         std::array<std::vector<int>, kizami::numDrums> drums;        // 1, rest, held
-        std::vector<juce::uint32> motion = std::vector<juce::uint32> ((size_t) kizami::motionPerBar, 0u);      // XY ページの指の動き
+        std::array<std::vector<juce::uint32>, kizami::xySlots> motion { std::vector<juce::uint32> ((size_t) kizami::motionPerBar, 0u), std::vector<juce::uint32> ((size_t) kizami::motionPerBar, 0u) };      // XY ページの指の動き
         std::vector<int>& lane (int l, int row = 0) { return l == kizami::drumLayer ? drums[(size_t) row] : l == kizami::bassLayer ? bass : l == kizami::sample2Layer ? steps2 : steps; }
         bool operator== (const Pattern& o) const
         {
@@ -100,7 +100,9 @@ public:
     // ---- XY ページ ----
     std::atomic<bool> xyView { false };            // マス目とつまみの代わりに、大きなパッドを出す
     std::atomic<bool> xyHold { false };            // 離しても効かせたままにする
-    void setMotionBars (int);
+    static const char* const xyPrefix[kizami::xySlots];            // "xy_" と "xy2_"
+    int xyEffect (int slot) const;                 // 選んでいるエフェクト。-1 = なし
+    void setMotionBars (int);                      // 記録の長さ
     void clearMotion();
     bool isMotionEmpty() const;
 
@@ -221,7 +223,9 @@ private:
 
     struct Raw { std::atomic<float> *pitch, *fine, *gate, *low, *high, *pump, *drive, *reverb, *vol, *mute; };
     std::array<Raw, kizami::numLayers> raw;
-    struct RawXy { std::atomic<float> *on, *type, *x, *y, *mute; } rawXy;
+    struct RawXy { std::atomic<float> *on, *type, *x, *y, *unused; };
+    std::array<RawXy, kizami::xySlots> rawXy;
+    std::atomic<float>* rawXyMute = nullptr;
     juce::ThreadPool pool { 1 };                   // 最後に宣言 = 最初に破棄
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KizamiProcessor)
