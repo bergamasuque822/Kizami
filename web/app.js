@@ -909,9 +909,7 @@ function sync() {
   $('pages').hidden = n < 2;
   $('pages').replaceChildren(...Array.from({ length: n }, (_, i) => { const b = document.createElement('button'); b.textContent = parts > 1 ? Math.floor(i / parts) + 1 + '.' + (i % parts + 1) : i + 1; b.setAttribute('aria-label', 'Bar ' + b.textContent); b.setAttribute('aria-pressed', i === S.pages[S.layer]); b.onclick = () => { S.pages[S.layer] = i; sync(); }; return b; }));
   const tab = $('pages').children[S.pages[S.layer]]; if (tab) $('pages').scrollLeft = tab.offsetLeft - $('pages').offsetLeft - 34;
-  const empty = d ? S.drums.every(t => t.steps.every(s => s < 0)) : S.steps[S.layer].every(s => s < 0), ready = d || b || clip, things = d ? 'hits' : b ? 'notes' : 'slices';
-  $('empty').textContent = empty && ready ? 'Tap the grid to place ' + things + ', or press Shuffle.' : '';
-  $('deskHint').textContent = onXy ? (recording ? 'Undo removes the take' : '') : screen === 'pads' ? $('padHint').textContent : empty && ready ? 'Click the grid to place ' + things + ', or press Shuffle.' : '';
+  $('deskHint').textContent = onXy ? (recording ? 'Undo removes the take' : '') : screen === 'pads' ? $('padHint').textContent : '';
   buildPads(); renderPads();
   rails.forEach(f => f()); sliders.forEach(f => f()); knobs.forEach(f => f()); paint();
 }

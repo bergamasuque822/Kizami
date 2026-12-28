@@ -158,12 +158,11 @@ input[type=range]::-moz-range-thumb{width:10px;height:22px;background:var(--text
 #menu{position:fixed;z-index:9;background:var(--chrome);border:1px solid var(--hi);border-radius:4px;padding:4px;display:grid;box-shadow:0 6px 20px #000a}
 #menu button{background:none;justify-content:flex-start;height:44px;max-width:260px;overflow:hidden}
 #menu button:hover{background:var(--ctl)}
-#empty{position:absolute;pointer-events:none;left:0;right:0;top:50%;text-align:center;color:var(--dim)}
 .gridWrap{position:relative}
 </style>
 <section class="pattern" aria-label="Pattern">
   <div class="row edit"><select id="bars" aria-label="Bars in this layer"></select><select id="steps" aria-label="Steps per bar in this layer"></select><span id="deskHint" class="only"></span><div id="pages" aria-label="Part of the pattern to edit"></div><span id="actions"><button class="plain" id="link" aria-pressed="false" aria-label="Link steps into one long note">Link</button><button class="plain" id="shuffle">Shuffle</button><button class="plain" id="clear">Clear</button></span></div>
-  <div class="gridWrap"><div id="gridBox"><canvas id="grid" aria-label="Step grid. Tap to place, swipe sideways to draw. Hold a name to remove its sound"></canvas></div><div id="empty"></div></div>
+  <div class="gridWrap"><div id="gridBox"><canvas id="grid" aria-label="Step grid. Tap to place, swipe sideways to draw. Hold a name to remove its sound"></canvas></div></div>
 </section>
 <style>
 .fxhead{justify-content:space-between;padding:4px 10px 2px!important;font-size:13px}
@@ -305,7 +304,7 @@ html.deskpage body{background:#121417;overflow:auto}
 .app.desk::before{content:"";position:absolute;left:0;top:0;right:0;height:calc(var(--y)*42);background:var(--bar)}
 .app.desk .head,.app.desk .bar1,.app.desk .tabs,.app.desk .body,.app.desk #main,.app.desk .source,.app.desk .pattern,.app.desk .edit,.app.desk #actions,.app.desk .fx,.app.desk .fxhead,.app.desk .knobs,.app.desk nav.views,.app.desk .pair,.app.desk #sampleTools:not([hidden]),.app.desk #bassTools:not([hidden]),.app.desk #drumTools:not([hidden]),.app.desk #hitTools:not([hidden]),.app.desk #deskSliders{display:contents!important}
 .app.desk.padsview .pads,.app.desk.padsview .padbar{display:contents!important}
-.app.desk .grow:not(select):not(#info),.app.desk #main+.rail,.app.desk #viewFx,.app.desk #empty,.app.desk #padHint,.app.desk .arrow svg,.app.desk #zoomLabel{display:none!important}
+.app.desk .grow:not(select):not(#info),.app.desk #main+.rail,.app.desk #viewFx,.app.desk #padHint,.app.desk .arrow svg,.app.desk #zoomLabel{display:none!important}
 .app.desk.padsview .gridWrap,.app.desk.padsview #bars,.app.desk.padsview #steps,.app.desk.padsview #link,.app.desk.padsview #pages{display:none!important}
 .app.desk .only{display:inline}
 .app.desk button,.app.desk select,.app.desk .file{font-size:calc(var(--u)*15)!important;padding:0 calc(var(--u)*4)!important;border-radius:calc(var(--u)*2)}
@@ -429,12 +428,12 @@ html.deskpage body{background:#121417;overflow:auto}
   <div style="display:flex;justify-content:flex-end;gap:8px"><button class="plain" id="openAbout" style="margin-right:auto;padding-left:0">About</button><button class="plain" id="exClose">Close</button><button id="save">Render</button></div>
 </dialog>
 <dialog id="about" aria-label="About Kizami">
-  <div><b style="font-weight:600">Kizami 0.14.0</b> <span class="dim">Free software, GPL v3. No warranty.</span></div>
+  <div><b style="font-weight:600">Kizami 0.14.1</b> <span class="dim">Free software, GPL v3. No warranty.</span></div>
   <div id="aboutText" tabindex="0"></div>
   <div style="display:flex;justify-content:flex-end"><button id="aboutClose">Close</button></div>
 </dialog>
 <div id="menu" role="menu" hidden></div>
-<script src="engine.js?v=3ea312c5"></script>
-<script src="app.js?v=3ea312c5"></script>
+<script src="engine.js?v=490e4c2f"></script>
+<script src="app.js?v=490e4c2f"></script>
 </body>
 </html>

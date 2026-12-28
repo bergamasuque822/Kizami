@@ -2129,9 +2129,7 @@ void KizamiEditor::refresh()
     body.padHint = proc.padView;
     if (proc.xyView) body.gridHint = proc.engine.recording ? "Undo removes the take" : "";
     else if (proc.padView) body.gridHint = proc.engine.recording ? "Undo removes the take" : proc.engine.holdMode ? "Sounds while held" : "";
-    else body.gridHint = ! proc.isPatternEmpty (proc.layer) ? "" : proc.layer == drumLayer ? "Click the grid to place hits, or press Shuffle."
-                       : proc.layer == bassLayer ? "Click the grid to place notes, or press Shuffle."
-                       : v.clip != nullptr ? "Click the grid to place slices, or press Shuffle." : "";
+    else body.gridHint = {};
     const bool has = v.clip != nullptr;
     even.setEnabled (has); snap.setEnabled (has);
     slicesBox.setSelectedId (v.numSlices, juce::dontSendNotification);
