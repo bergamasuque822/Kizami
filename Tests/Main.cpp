@@ -613,6 +613,122 @@ int main (int argc, char** argv)
             w.undoSteps(); check (! w.getView().removed[3], "undo brings the slice back");
         }
 
+        // Bass と Sample2
+        {
+            using P = KizamiProcessor; using namespace kizami;
+            const double keepBpm = h.bpm; const int keepNum = h.num; h.bpm = 120; h.num = 4;
+            auto fresh4 = [&] (P& q, int block, double beats = 4) { q.prepareToPlay (48000, block); h.playing = true; h.ppq = 0; auto o = run (q, h, beats, block); q.engine.collectGarbage(); return o; };
+            auto diff = [] (const juce::AudioBuffer<float>& x, const juce::AudioBuffer<float>& y) { float d = 0; for (int i = 0; i < juce::jmin (x.getNumSamples(), y.getNumSamples()); ++i) d = juce::jmax (d, std::abs (x.getSample (0, i) - y.getSample (0, i))); return d; };
+            // 高さ: 自己相関で周期を測る
+            auto pitchOf = [] (const float* x, int n, double guess)
+            {
+                double best = -1e9, at = 0; std::vector<double> c;
+                const int lo = (int) (48000 / guess * 0.8), hi = (int) (48000 / guess * 1.25);
+                for (int lag = lo; lag <= hi; ++lag) { double v = 0; for (int i = 0; i + hi < n; ++i) v += x[i] * x[i + lag]; c.push_back (v); if (v > best) { best = v; at = lag; } }
+                const int k = (int) at - lo; if (k > 0 && k + 1 < (int) c.size()) at += 0.5 * (c[(size_t) k - 1] - c[(size_t) k + 1]) / (c[(size_t) k - 1] - 2 * c[(size_t) k] + c[(size_t) k + 1]);
+                return 48000 / at;
+            };
+            for (int snd = 0; snd < numBassSounds; ++snd)
+            {
+                double worst = 0, lo = 0, hi = -100, pk = 0;
+                for (int n = 0; n < bassNotes; n += 5)
+                {
+                    BassVoice v; v.start (snd, bassLowest + n, 48000); std::vector<float> x (48000); double sum = 0; for (auto& y : x) { y = (float) v.tick (1); sum += y * y; pk = juce::jmax (pk, (double) std::abs (y)); }
+                    const double hz = midiHz (bassLowest + n), got = pitchOf (x.data() + 9600, 24000, hz);
+                    worst = juce::jmax (worst, std::abs (1200 * std::log2 (got / hz)));
+                    const double db = 10 * std::log10 (sum / 48000); lo = juce::jmin (lo, db); hi = juce::jmax (hi, db);
+                }
+                check (worst < 8 && pk < 1.0, juce::String (bassNames[snd]) + " in tune within " + juce::String (worst, 1) + " cents, rms " + juce::String (lo, 1) + " to " + juce::String (hi, 1) + " dB, peak " + juce::String (juce::Decibels::gainToDecibels (pk), 1) + " dB");
+            }
+            KizamiProcessor w; w.setRateAndBufferSizeDetails (48000, 480); w.layer = bassLayer;
+            for (auto* id : { "b_pump", "b_volume" }) set (w, id, 0);
+            check (w.isPatternEmpty (bassLayer) && w.isPatternEmpty (sample2Layer) && w.getBass().root == 9 && w.getBass().minor, "Bass and Sample2 start empty, key of A minor");
+            for (int i = 0; i < 16; i += 4) w.setStep (i + 2, 9, bassLayer);
+            for (int snd = 0; snd < numBassSounds; ++snd)
+            {
+                auto b = w.getBass(); b.sound = snd; w.setBass (b);
+                const auto x = fresh4 (w, 480), y = fresh4 (w, 64);
+                bool ok = true; for (int i = 0; i < 4; ++i) { const int at = i * 24000 + 12000; int k = at - 1500; while (k < at + 2000 && std::abs (x.getSample (0, k)) < 1.0e-5f) ++k; ok &= k >= at - 1 && k < at + 120; }
+                check (ok && diff (x, y) < 1.0e-5f, juce::String (bassNames[snd]) + " plays on time, block size independent (" + juce::String (diff (x, y), 7) + ")");
+                wav (dir.getChildFile ("Bass " + juce::String (bassNames[snd]) + ".wav"), x, 48000);
+            }
+            // Acid: つないだ音のすぐ次は、弾き直さずに滑る
+            {
+                auto p1 = w.getPattern(); std::fill (p1.bass.begin(), p1.bass.end(), (int) rest); P::drawLong (p1, bassLayer, 9, 0, 3); P::place (p1, bassLayer, 21, 4); w.applyPattern (p1);
+                const auto x = fresh4 (w, 480); const int at = 24000;
+                float gap = 1; for (int i = at - 4800; i < at + 4800; i += 960) gap = juce::jmin (gap, x.getMagnitude (0, i, 960));
+                const double before = pitchOf (x.getReadPointer (0, 9600), 9600, midiHz (33)), after = pitchOf (x.getReadPointer (0, at + 1200 * 3), 2200, midiHz (45));
+                check (gap > 0.05f && std::abs (before - 55) < 1.5 && after > 100 && after < 112, "Acid slides from " + juce::String (before, 1) + " to " + juce::String (after, 1) + " Hz without a gap");
+                auto b = w.getBass(); b.sound = 0; w.setBass (b); check (std::abs (pitchOf (fresh4 (w, 480).getReadPointer (0, at + 600), 4000, 110) - 110) < 1.5, "the other sounds start the next note afresh");
+            }
+            // キー
+            {
+                P::BassSettings am, cm { 1, 0, true, false }, c { 1, 0, false, false }, all = am; all.allNotes = true;
+                check (w.bassRows (false).size() == 21 && P::noteName (9) == "A0" && P::inKey (am, 9) && ! P::inKey (am, 10), "21 notes in the key, 36 in all");
+                check (P::moveToKey (9, am, cm) == 12 && P::moveToKey (12, am, cm) == 15 && P::moveToKey (0, c, am) >= 0, "notes keep their degree when the key changes");
+                bool in = true; for (int root = 0; root < 12; ++root) for (bool minor : { false, true }) for (int n : w.bassRows (false)) { P::BassSettings to { 1, root, minor, false }; const int m = P::moveToKey (n, w.getBass(), to); in &= m >= 0 && m < bassNotes && P::inKey (to, m); }
+                check (in, "every note stays in the key and in range, for 24 keys");
+                w.clearSteps (bassLayer); w.setStep (0, 9, bassLayer); auto b = w.getBass(); b.root = 0; w.setBass (b);
+                check (w.engine.bass.steps[0] == 12, "changing the key moves the line"); w.undoSteps(); check (w.engine.bass.steps[0] == 9 && w.getBass().root == 9, "undo restores key and notes");
+                b = w.getBass(); b.allNotes = true; w.setBass (b); check (w.bassRows (false).size() == 36, "all notes"); w.undoSteps();
+                bool ok = true; for (int k = 0; k < 200; ++k) { w.shuffle (bassLayer); for (int i = 0; i < 16; ++i) { const int n = w.engine.bass.steps[(size_t) i]; ok &= n < 0 || P::inKey (w.getBass(), n); } }
+                check (ok, "bass shuffle stays in the key");
+            }
+            // Sample2 は Sample と独立
+            KizamiProcessor q; q.setRateAndBufferSizeDetails (48000, 480); q.prepareToPlay (48000, 480);
+            q.openFile (file); pump (700); q.layer = sample2Layer; q.openFile (file); pump (700); q.setSelection (15, 2); pump (500); q.setNumSlices (4);
+            check (q.getView (0).numSlices == 8 && q.getView (1).numSlices == 4 && std::abs (q.getView (1).start - 15) < 0.01 && std::abs (q.getView (0).start - 15) > 1, "Sample2 has its own range and slices");
+            for (auto* id : { "pump", "drive", "s2_pump", "s2_drive" }) set (q, id, 0);
+            for (int i = 0; i < 16; i += 4) { q.setStep (i, i / 4, sampleLayer); q.setStep (i + 2, i / 4, sample2Layer); }
+            for (int i = 0; i < 16; i += 2) q.setStep (i, 9 + i % 3, bassLayer);
+            q.setDrumStep (0, 0, true);
+            auto solo = [&] (int l) { for (int k = 0; k < numLayers; ++k) set (q, (juce::String (P::prefix[k]) + "mute").toRawUTF8(), k != l); auto o = fresh4 (q, 480); for (int k = 0; k < numLayers; ++k) set (q, (juce::String (P::prefix[k]) + "mute").toRawUTF8(), 0); return o; };
+            const auto a0 = solo (0), a1 = solo (1), a2 = solo (2), a3 = solo (3), mix = fresh4 (q, 480);
+            float d = 0; for (int i = 0; i < mix.getNumSamples(); ++i) { const float sum = a0.getSample (0, i) + a1.getSample (0, i) + a2.getSample (0, i) + a3.getSample (0, i); if (std::abs (sum) < 0.8f) d = juce::jmax (d, std::abs (sum - mix.getSample (0, i))); }
+            check (d < 1.0e-4f && a2.getMagnitude (0, 90000) > 0.05f && a3.getMagnitude (0, 90000) > 0.05f, "four layers add up, diff " + juce::String (d, 6));
+            q.setBars (bassLayer, 2); q.setBars (sample2Layer, 3); check (q.getExportInfo().bars == 6, "export covers every layer"); q.undoSteps(); q.undoSteps();
+            set (q, "s2_reverb", 0.4f); set (q, "b_drive", 0.3f);
+            // 保存と復元、書き出し
+            const auto before = fresh4 (q, 480, 8); juce::MemoryBlock st; q.getStateInformation (st);
+            { P u; u.setRateAndBufferSizeDetails (48000, 480); u.setStateInformation (st.getData(), (int) st.getSize()); const float e = diff (before, fresh4 (u, 480, 8)); check (e < 2.0e-3f && u.getView (1).numSlices == 4, "four layers saved and restored, diff " + juce::String (e, 6));
+              // 0.11 の形 (Bass も Sample2 もない) にして開く
+              auto text = juce::String::fromUTF8 (static_cast<const char*> (st.getData()) + 8, juce::ByteOrder::littleEndianInt (static_cast<const char*> (st.getData()) + 4));
+              const int head = 8 + (int) text.getNumBytesAsUTF8(); auto xml = juce::parseXML (text); const int bytes = xml->getIntAttribute ("audioBytes"); xml->removeAttribute ("audioBytes");
+              for (auto* n : { "BASS", "SAMPLE2" }) xml->removeChildElement (xml->getChildByName (n), true);
+              text = xml->toString (juce::XmlElement::TextFormat().singleLine()); juce::MemoryOutputStream m; m.write ("KZM1", 4); m.writeInt ((int) text.getNumBytesAsUTF8()); m.write (text.toRawUTF8(), text.getNumBytesAsUTF8()); m.write (static_cast<const char*> (st.getData()) + head, (size_t) bytes);
+              u.setStateInformation (m.getData(), (int) m.getDataSize()); u.engine.collectGarbage();
+              check (u.getView (0).clip != nullptr && u.getView (1).clip == nullptr && u.isPatternEmpty (bassLayer) && u.isPatternEmpty (sample2Layer), "opens a project saved by 0.11");
+              for (auto* id : { "d_mute", "mute" }) set (u, id, 1); check (fresh4 (u, 480).getMagnitude (0, 90000) < 1.0e-5f, "the old project adds no new sound");
+              for (int cut : { 9, 500, (int) st.getSize() / 2, (int) st.getSize() - 5000 }) u.setStateInformation (st.getData(), cut); check (true, "truncated four-layer state does not crash"); }
+            const auto f = dir.getChildFile ("four.wav"); q.exportAudio (f, { false, 24, 320, 48000, 1 });
+            for (int i = 0; i < 400 && q.exportState == P::ExportState::busy; ++i) pump (25);
+            { std::unique_ptr<juce::AudioFormatReader> r (q.formats.createReaderFor (f)); juce::AudioBuffer<float> x (2, r != nullptr ? (int) r->lengthInSamples : 1); if (r != nullptr) r->read (&x, 0, x.getNumSamples(), 0, true, true);
+              juce::AudioBuffer<float> second (2, 96000); for (int c = 0; c < 2; ++c) second.copyFrom (c, 0, before, c, 96000, 96000);
+              check (x.getNumSamples() == 96000 && diff (x, second) < 1.0e-3f, "four-layer export matches playback, diff " + juce::String (diff (x, second), 6)); }
+            // MIDI チャンネル、録音
+            {
+                P k; k.setRateAndBufferSizeDetails (48000, 480); k.prepareToPlay (48000, 480); set (k, "b_pump", 0); h.playing = false; run (k, h, 1, 480);
+                auto hit = [&] (int ch, int note) { juce::AudioBuffer<float> b (2, 4800); juce::MidiBuffer m; m.addEvent (juce::MidiMessage::noteOn (ch, note, 1.0f), 0); k.processBlock (b, m); return b.getMagnitude (0, 4800); };
+                check (hit (1, 33) < 1.0e-5f && hit (2, 33) > 0.05f && k.engine.bass.shown == 9, "MIDI channel 2 plays the bass");
+                k.engine.pad (bassLayer, 12, true); { juce::AudioBuffer<float> b (2, 4800); juce::MidiBuffer m; k.processBlock (b, m); check (b.getMagnitude (0, 4800) > 0.05f && k.engine.bass.shown == 12, "bass pads play"); }
+                k.engine.holdMode = true; k.engine.recording = true; h.playing = true; h.ppq = 0; run (k, h, 1.0, 480); k.engine.pad (bassLayer, 4, true); run (k, h, 0.9, 480); k.engine.pad (bassLayer, 4, false); run (k, h, 0.5, 480);
+                check (k.engine.bass.steps[4] == 4 && k.engine.bass.steps[7] == held && k.engine.bass.steps[8] == rest, "Rec writes held bass notes");
+            }
+            // 使っていないレイヤーは負荷にならない
+            {
+                P k; k.setRateAndBufferSizeDetails (48000, 480); k.prepareToPlay (48000, 480); k.setDrumStep (0, 0, true); h.playing = true; h.ppq = 0; run (k, h, 16, 480);
+                auto time = [&] { const double t0 = juce::Time::getMillisecondCounterHiRes(); run (k, h, 40, 480); return (juce::Time::getMillisecondCounterHiRes() - t0) / 20000 * 100; };
+                const double drumsOnly = time(); std::cout << "      load: drums only " << juce::String (drumsOnly, 2) << " %"; set (q, "reverb", 0.3f); h.ppq = 0; run (q, h, 4, 480);
+                const double t0 = juce::Time::getMillisecondCounterHiRes(); run (q, h, 40, 480); std::cout << ", four layers " << juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 20000 * 100, 2) << " % of one core" << std::endl;
+            }
+            // 画面
+            for (int i = 0; i < 16; ++i) q.setStep (i, i % 3 == 0 ? 9 + (i * 5) % 12 : -1, bassLayer);
+            { auto b = q.getBass(); b.sound = 3; q.setBass (b); auto p1 = q.getPattern(); for (auto& v : p1.bass) if (v >= 0) v = P::moveToKey (v, b, b); P::drawLong (p1, bassLayer, 9, 9, 11); q.applyPattern (p1); }
+            q.layer = bassLayer; h.playing = false; shot (q, dir.getChildFile ("bass.png")); { auto b = q.getBass(); b.allNotes = true; q.setBass (b); } q.padView = true; shot (q, dir.getChildFile ("bass_pads_all.png")); { auto b = q.getBass(); b.allNotes = false; q.setBass (b); } shot (q, dir.getChildFile ("bass_pads.png")); q.padView = false;
+            q.layer = sample2Layer; shot (q, dir.getChildFile ("sample2.png"));
+            h.bpm = keepBpm; h.num = keepNum;
+        }
+
         // フィルターを動かしてもぶちぶち鳴らない: 低い音だけを通し、出るはずのない 4kHz 以上を測る
         for (int block : { 64, 2048 }) for (bool high : { false, true })
         {

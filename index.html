@@ -86,7 +86,7 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:6px 24px}
 
 <header class="hero" id="top"><div class="wrap">
   <h1><span>録音を刻んで、</span><span>ビートにする。</span></h1>
-  <p>曲や録音から数秒を選ぶと、Kizami がかけらに切り分けます。マス目に並べ、ドラムを重ねれば、1 つのループになります。</p>
+  <p>曲や録音から数秒を選ぶと、Kizami がかけらに切り分けます。マス目に並べ、ベースとドラムを重ねれば、1 つのループになります。</p>
   <div class="cta"><a class="b go" href="https://github.com/bergamasuque822/Kizami/releases/latest/download/Kizami-Windows.zip">Windows 版をダウンロード</a><a class="b" href="web/">ブラウザーで使う</a></div>
   <small>無料です。登録もいりません。現在はベータ版です。</small>
 </div></header>
@@ -103,8 +103,10 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:6px 24px}
 
 <section class="look" id="features"><div class="wrap">
   <h2><span class="nb">ビートの完成まで、</span><span class="nb">1 つの画面で。</span></h2>
-  <div class="shots"><img src="docs/screenshot.png" width="1470" height="1142" loading="lazy" alt="Kizami の Windows 版。上に波形、中央にドラムのマス目、下にフィルターとつまみが並んでいる"><img class="phone" src="docs/phone-pads.png" width="585" height="1170" loading="lazy" alt="スマホで開いた Kizami。色分けされたパッドが並んでいる"></div>
+  <div class="shots"><img src="docs/screenshot.png" width="1470" height="1142" loading="lazy" alt="Kizami の Windows 版。上に波形、中央にベースのマス目、下にフィルターとつまみが並んでいる"><img class="phone" src="docs/phone-pads.png" width="585" height="1170" loading="lazy" alt="スマホで開いた Kizami。色分けされたパッドが並んでいる"></div>
   <dl class="feat">
+    <div><dt>2 つ目のサンプル</dt><dd>Sample2 に別の録音を読み込んで重ねられます。切り方もパターンも、1 つ目とは別です。</dd></div>
+    <div><dt>ベースのレイヤー</dt><dd>内蔵の音は Sub、Saw、Pluck、Acid の 4 種類。キーを選ぶと、合う音だけがマス目に並びます。</dd></div>
     <div><dt>ドラムのレイヤー</dt><dd>内蔵の 12 音か、自分のサンプルを 10 行に割り当てます。小節数とステップ数は、サンプルとは別に決められます。</dd></div>
     <div><dt>パッド</dt><dd>マウス、タッチ、キーボードで叩けます。Rec を押せば、そのままパターンに入ります。</dd></div>
     <div><dt>つなげた長い音</dt><dd>マス目どうしを Link でつなぐと、その間は鳴り続けます。</dd></div>
@@ -149,10 +151,10 @@ footer .wrap{display:flex;flex-wrap:wrap;gap:6px 24px}
   <h2>よくある質問</h2>
   <div class="faq">
     <details><summary>「Windows によって PC が保護されました」と出ます</summary><p>開発元の署名が付いていないために出る確認画面です。「詳細情報」を押すと出てくる「実行」で開けます。</p></details>
-    <details><summary>どのファイルを読み込めますか</summary><p>Windows 版は WAV、AIFF、FLAC、MP3、OGG です。ブラウザー版で開ける種類はブラウザーによって変わりますが、WAV と MP3 はほとんどの環境で開けます。使える範囲は、選んだ 60 秒までです。</p></details>
+    <details><summary>どのファイルを読み込めますか</summary><p>Windows 版は WAV、AIFF、FLAC、MP3、OGG です。ブラウザー版で開ける種類はブラウザーによって変わりますが、WAV と MP3 はほとんどの環境で開けます。使える範囲は、サンプルごとに 60 秒までです。</p></details>
     <details><summary>Mac で使えますか</summary><p>プラグインとスタンドアローンは Windows 専用です。Mac ではブラウザー版を使ってください。</p></details>
     <details><summary>Cubase 以外でも動きますか</summary><p>VST3 に対応した 64 bit の DAW 向けに作っています。まだベータ版なので、動かないときは DAW の名前を添えて<a href="https://github.com/bergamasuque822/Kizami/issues">知らせてください</a>。</p></details>
-    <details><summary>作ったビートは自由に使えますか</summary><p>はい。Kizami のライセンスは、作ったビートにはかかりません。内蔵のドラム音はすべて計算で作った音なので、自由に使えます。</p></details>
+    <details><summary>作ったビートは自由に使えますか</summary><p>はい。Kizami のライセンスは、作ったビートにはかかりません。内蔵のドラムとベースの音はすべて計算で作った音なので、自由に使えます。</p></details>
     <details><summary>不具合や要望はどこに送ればよいですか</summary><p><a href="mailto:otakimaybe@gmail.com">otakimaybe@gmail.com</a> にメールを送るか、<a href="https://github.com/bergamasuque822/Kizami/issues">GitHub の Issues</a> に書いてください。</p></details>
   </div>
 </div></section>

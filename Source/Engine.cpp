@@ -206,7 +206,7 @@ static double logCosh (double x)
 
 Engine::Engine()
 {
-    for (auto& s : steps) s = -1;
+    for (int l : { (int) sampleLayer, (int) bassLayer, (int) sample2Layer }) for (auto& s : lane (l).steps) s = -1;
     for (auto& sc : scopes) for (auto& s : sc.data) s = 0.0f;
     for (auto& track : drumSteps) for (auto& s : track) s = 0;
     for (int i = 0; i < numDrums; ++i) { drumLevelDb[(size_t) i] = drumDefaultLevels[i]; drumTune[(size_t) i] = 0.0f; }
@@ -217,12 +217,15 @@ void Engine::prepare (double sampleRate)
     sr = sampleRate;
     attackInc  = (float) (1.0 / (0.002 * sr));
     releaseInc = (float) (1.0 / (0.005 * sr));
-    for (auto& v : voices) v = {};
+    for (auto& s : samplers) for (auto& v : s.voices) v = {};
+    for (auto& v : bass.voices) v = {};
     for (auto& t : drumVoices) for (auto& v : t) v = {};
     for (auto& c : chains) c.prepare (sr);
-    drumBuffer.setSize (2, 512);
+    work.setSize (2 * numLayers, 512);
+    quiet.fill (0);
     wasRunning = false;
-    skip.fill (std::numeric_limits<juce::int64>::min());
+    drumSkip.fill (std::numeric_limits<juce::int64>::min());
+    for (int l : { (int) sampleLayer, (int) bassLayer, (int) sample2Layer }) lane (l).skip = std::numeric_limits<juce::int64>::min();
 }
 
 void Engine::Reverb::prepare (double rate)
@@ -405,10 +408,129 @@ void Engine::Chain::process (float* l, float* r, int n, const LayerParams& p, co
     scope.pos.store (sp, std::memory_order_release);
 }
 
-void Engine::setKit (Kit::Ptr kit)
+//==============================================================================
+const char* const bassNames[numBassSounds] = { "Sub", "Saw", "Pluck", "Acid" };
+
+double midiHz (double midi) { return 440.0 * std::pow (2.0, (midi - 69.0) / 12.0); }
+
+void BassVoice::start (int newSound, double midi, double rate)
+{
+    *this = {};
+    sound = juce::jlimit (0, numBassSounds - 1, newSound);
+    sr = rate;
+    freq = target = midiHz (midi);
+    phase2 = sound == 1 ? 0.37 : 0.0;             // 2本目のノコギリ波は少しずらして始める
+}
+
+void BassVoice::slideTo (double midi) { target = midiHz (midi); }
+
+// 角を丸めて、折り返しノイズを抑えたノコギリ波 (PolyBLEP)
+double BassVoice::saw (double& p, double d)
+{
+    double v = 2.0 * p - 1.0;
+    if (p < d)            { const double x = p / d;         v -= x + x - x * x - 1.0; }
+    else if (p > 1.0 - d) { const double x = (p - 1.0) / d; v -= x * x + x + x + 1.0; }
+    p += d;
+    if (p >= 1.0) p -= 1.0;
+    return v;
+}
+
+double BassVoice::lowpass (double in, double hz, double k, int s)
+{
+    const double g = std::tan (juce::MathConstants<double>::pi * std::min (hz, 0.45 * sr) / sr);
+    const double a1 = 1.0 / (1.0 + g * (g + k)), a2 = g * a1, a3 = g * a2;
+    const double v3 = in - ic2[s], v1 = a1 * ic1[s] + a2 * v3, v2 = ic2[s] + a2 * ic1[s] + a3 * v3;
+    ic1[s] = 2.0 * v1 - ic1[s];
+    ic2[s] = 2.0 * v2 - ic2[s];
+    return v2;
+}
+
+double BassVoice::tick (double tune)
+{
+    constexpr double tau = juce::MathConstants<double>::twoPi;
+    freq += (target - freq) * (1.0 - std::exp (-1.0 / (0.03 * sr)));
+    const double f = freq * tune, d = f / sr;
+    double v = 0;
+    switch (sound)
+    {
+        case 0:                                    // Sub: 正弦波を少しだけ歪ませ、小さなスピーカーでも聞こえるように
+            v = 0.35 * std::tanh (1.5 * std::sin (tau * phase) + 0.18 * std::sin (2.0 * tau * phase));
+            phase += d;
+            break;
+        case 1:                                    // Saw: わずかにずらした2本 + 1オクターブ下
+        {
+            phase3 += d * 0.5;
+            if (phase3 >= 1.0) phase3 -= 1.0;
+            const double low = std::sin (tau * phase3);
+            const double x = 0.5 * (saw (phase, d * 1.0035) + saw (phase2, d * 0.9965));
+            v = 0.47 * lowpass (x, 260.0 + 3.0 * f + 1700.0 * std::exp (-t / 0.16), 1.0, 0) + 0.17 * low;
+            break;
+        }
+        case 2:                                    // Pluck: 倍音がすぐ減る FM。弦を弾いた音に近い
+            v = 0.6 * std::sin (tau * phase + (2.4 * std::exp (-t / 0.07) + 0.35) * std::sin (tau * phase)) * (0.85 * std::exp (-t / 0.45) + 0.15 * std::exp (-t / 0.06));
+            phase += d;
+            break;
+        default:                                   // Acid: 癖の強いローパスが閉じていく
+        {
+            const double hz = 180.0 + 2.0 * f + 2600.0 * std::exp (-t / 0.13);
+            v = 0.34 * std::tanh (1.6 * lowpass (lowpass (saw (phase, d), hz, 0.24, 0), hz * 1.6, 1.2, 1));
+        }
+    }
+    if (phase >= 1.0) phase -= 1.0;
+    t += 1.0 / sr;
+    return v;
+}
+
+void Engine::Bass::trigger (int pitch, int note, juce::int64 length, bool slide, double rate)
+{
+    if (! juce::isPositiveAndBelow (pitch, bassNotes)) return;
+    if (slide)
+        for (auto& v : voices)
+            if (v.active && ! v.releasing && v.voice.sound == 3 && (v.note == -1) == (note == -1))
+            {
+                v.voice.slideTo (bassLowest + pitch);
+                v.note = note; v.pitch = pitch; v.left = length;
+                return;
+            }
+    Playing* target = nullptr;
+    for (auto& v : voices)
+    {
+        if (v.active && (v.note == -1) == (note == -1)) v.releasing = true;
+        if (! v.active && target == nullptr) target = &v;
+    }
+    if (target == nullptr) target = &*std::min_element (voices.begin(), voices.end(), [] (auto& a, auto& b) { return a.env < b.env; });
+    *target = {};
+    target->active = true;
+    target->note = note;
+    target->pitch = pitch;
+    target->left = length;
+    target->voice.start (sound, bassLowest + pitch, rate);
+}
+
+void Engine::Bass::render (float* l, float* r, int n, double tune, double rate)
+{
+    const double up = 1.0 / (0.003 * rate), down = 1.0 / (0.012 * rate);
+    for (auto& v : voices)
+    {
+        if (! v.active) continue;
+        for (int i = 0; i < n; ++i)
+        {
+            if (v.left == 0) v.releasing = true;
+            if (v.left > 0) --v.left;
+            v.env = juce::jmin (1.0, v.env + (v.releasing ? -down : up));
+            if (v.env <= 0.0) { v.active = false; break; }
+            const float x = (float) (v.voice.tick (tune) * v.env);
+            l[i] += x;
+            r[i] += x;
+        }
+    }
+}
+
+//==============================================================================
+void Engine::setKit (Kit::Ptr kit, int source)
 {
     const juce::SpinLock::ScopedLockType sl (kitLock);
-    std::swap (pending, kit);
+    std::swap (samplers[(size_t) source].pending, kit);
     // 古い pending は sl の解放後、kit の破棄時に解放される
 }
 
@@ -420,10 +542,10 @@ void Engine::setDrums (DrumKit::Ptr kit)
 
 void Engine::collectGarbage()
 {
-    Kit::Ptr old;
+    Kit::Ptr old[2];
     DrumKit::Ptr oldDrums;
     const juce::SpinLock::ScopedLockType sl (kitLock);
-    std::swap (old, trash);
+    for (size_t i = 0; i < 2; ++i) std::swap (old[i], samplers[i].trash);
     std::swap (oldDrums, drumsTrash);
 }
 
@@ -433,7 +555,7 @@ void Engine::addEvent (const Event& e)
         events[(size_t) numEvents++] = e;
 }
 
-void Engine::trigger (int slice, int note, juce::int64 length, bool sustain)
+void Engine::Sampler::trigger (int slice, int note, juce::int64 length, bool sustain)
 {
     if (current == nullptr || ! current->sounds (slice))
         return;
@@ -461,7 +583,7 @@ void Engine::trigger (int slice, int note, juce::int64 length, bool sustain)
     target->samplesLeft = length;
 }
 
-void Engine::render (float* l, float* r, int n, double inc)
+void Engine::Sampler::render (float* l, float* r, int n, double inc, float attackInc, float releaseInc)
 {
     const auto& a = current->clip->audio;
     const int len = a.getNumSamples();
@@ -511,54 +633,67 @@ void Engine::render (float* l, float* r, int n, double inc)
     }
 }
 
-void Engine::pad (bool drum, int row, bool down)
+void Engine::pad (int layer, int row, bool down)
 {
     const auto scope = padFifo.write (1);
-    if (scope.blockSize1 > 0) padQueue[(size_t) scope.startIndex1] = { drum, down, row };
+    if (scope.blockSize1 > 0) padQueue[(size_t) scope.startIndex1] = { layer, down, row };
 }
 
 // 叩いた瞬間にいちばん近いマスへ書き込む
-void Engine::beginTake (bool drum, int row, double ppq, const Transport& t)
+void Engine::beginTake (int layer, int row, double ppq, const Transport& t)
 {
-    if (! juce::isPositiveAndBelow (row, drum ? (int) numDrums : (int) maxSlices)) return;
-    if (drum ? drums == nullptr || drums->clips[(size_t) row] == nullptr : current == nullptr || ! current->sounds (row)) return;   // 消した音は書き込まない
-    const int perBar = juce::jlimit (1, maxStepsPerBar, drum ? drumStepsPerBar.load() : stepsPerBar.load());
-    const int total = perBar * juce::jlimit (1, maxBars, drum ? drumBars.load() : bars.load());
+    const bool drum = layer == drumLayer;
+    if (row < 0) return;
+    if (drum)                                      // 消した音は書き込まない
+    {
+        if (row >= numDrums || drums == nullptr || drums->clips[(size_t) row] == nullptr) return;
+    }
+    else if (layer == bassLayer) { if (row >= bassNotes) return; }
+    else
+    {
+        const auto& kit = samplers[layer == sample2Layer ? 1 : 0].current;
+        if (kit == nullptr || ! kit->sounds (row)) return;
+    }
+    auto& ln = lane (layer);
+    const int perBar = juce::jlimit (1, maxStepsPerBar, drum ? drumStepsPerBar.load() : ln.perBar.load());
+    const int total = perBar * juce::jlimit (1, maxBars, drum ? drumBars.load() : ln.bars.load());
     const double stepLen = t.barLength / perBar;
     const auto abs = (juce::int64) std::llround (t.barStart / t.barLength) * perBar + (juce::int64) std::llround ((ppq - t.barStart) / stepLen);
     const int idx = (int) (((abs % total) + total) % total);
 
     if (! drum)                                    // 1つずつしか鳴らないので、前の音の長さはここで決まる
-        for (int i = 0; i < maxSlices; ++i) if (sampleTakes[(size_t) i].step >= 0) endTake (false, i, ppq, t);
+        for (size_t i = 0; i < ln.takes.size(); ++i) if (ln.takes[i].step >= 0) endTake (layer, (int) i, ppq, t);
 
-    auto write = [&] (auto& lane, int value, int heldValue, int restValue)
+    auto write = [&] (auto& cells, int value, int heldValue, int restValue)
     {
-        for (int k = idx + 1; k < total && lane[(size_t) k].load() == heldValue; ++k) lane[(size_t) k] = (std::remove_reference_t<decltype (lane[0].load())>) restValue;
-        lane[(size_t) idx] = (std::remove_reference_t<decltype (lane[0].load())>) value;
+        for (int k = idx + 1; k < total && cells[(size_t) k].load() == heldValue; ++k) cells[(size_t) k] = (std::remove_reference_t<decltype (cells[0].load())>) restValue;
+        cells[(size_t) idx] = (std::remove_reference_t<decltype (cells[0].load())>) value;
     };
-    if (drum) write (drumSteps[(size_t) row], 1, 2, 0); else write (steps, row, held, rest);
-    (drum ? drumTakes[(size_t) row] : sampleTakes[(size_t) row]) = { idx, abs, ppq };
-    if (abs >= clocks[drum ? 1 : 0].next) skip[drum ? (size_t) row : (size_t) numDrums] = abs;
+    if (drum) write (drumSteps[(size_t) row], 1, 2, 0); else write (ln.steps, row, held, rest);
+    (drum ? drumTakes[(size_t) row] : ln.takes[(size_t) row]) = { idx, abs };
+    if (abs >= clocks[(size_t) layer].next) (drum ? drumSkip[(size_t) row] : ln.skip) = abs;
     recorded = true;
 }
 
-void Engine::endTake (bool drum, int row, double ppq, const Transport& t)
+void Engine::endTake (int layer, int row, double ppq, const Transport& t)
 {
-    if (! juce::isPositiveAndBelow (row, drum ? (int) numDrums : (int) maxSlices)) return;
-    auto& take = drum ? drumTakes[(size_t) row] : sampleTakes[(size_t) row];
+    const bool drum = layer == drumLayer;
+    auto& ln = lane (layer);
+    if (! juce::isPositiveAndBelow (row, drum ? (int) numDrums : (int) ln.takes.size())) return;
+    auto& take = drum ? drumTakes[(size_t) row] : ln.takes[(size_t) row];
     const auto was = take;
     take = {};
     if (was.step < 0 || ! holdMode.load()) return;
-    const int perBar = juce::jlimit (1, maxStepsPerBar, drum ? drumStepsPerBar.load() : stepsPerBar.load());
-    const int total = perBar * juce::jlimit (1, maxBars, drum ? drumBars.load() : bars.load());
+    const int perBar = juce::jlimit (1, maxStepsPerBar, drum ? drumStepsPerBar.load() : ln.perBar.load());
+    const int total = perBar * juce::jlimit (1, maxBars, drum ? drumBars.load() : ln.bars.load());
     // 離したときにかかっているマスまで伸ばす。指は次の拍より少し早く離れるので、四捨五入だと短くなりやすい。
     // マスの頭から 1/4 までの離し遅れは数えない
     const double pos = (double) (juce::int64) std::llround (t.barStart / t.barLength) * perBar + (ppq - t.barStart) / (t.barLength / perBar);
     const int cells = (int) std::ceil (pos - (double) was.abs - 0.25);
-    const bool still = drum ? drumSteps[(size_t) row][(size_t) was.step].load() == 1 : steps[(size_t) was.step].load() == row;
+    const bool still = drum ? drumSteps[(size_t) row][(size_t) was.step].load() == 1 : ln.steps[(size_t) was.step].load() == row;
     if (cells < 2 || ! still) return;
     for (int k = was.step + 1; k < juce::jmin (total, was.step + cells); ++k)
-        if (drum) drumSteps[(size_t) row][(size_t) k] = 2; else steps[(size_t) k] = held;
+        if (drum) drumSteps[(size_t) row][(size_t) k] = 2; else ln.steps[(size_t) k] = held;
     recorded = true;
 }
 
@@ -623,13 +758,14 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
 
     {
         const juce::SpinLock::ScopedTryLockType sl (kitLock);
-        if (sl.isLocked() && pending != nullptr && trash == nullptr)
-        {
-            if (current == nullptr || current->clip != pending->clip)
-                for (auto& v : voices) v = {};
-            std::swap (trash, current);
-            std::swap (current, pending);
-        }
+        for (auto& s : samplers)
+            if (sl.isLocked() && s.pending != nullptr && s.trash == nullptr)
+            {
+                if (s.current == nullptr || s.current->clip != s.pending->clip)
+                    for (auto& v : s.voices) v = {};
+                std::swap (s.trash, s.current);
+                std::swap (s.current, s.pending);
+            }
         if (sl.isLocked() && drumsPending != nullptr && drumsTrash == nullptr)
         {
             for (int i = 0; i < numDrums; ++i)     // 音が替わったものだけ止める
@@ -641,13 +777,18 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
     }
 
     // ---- このブロックで起きることを集める ----
+    static constexpr int laneLayers[] = { sampleLayer, bassLayer, sample2Layer };
     numEvents = 0;
     const double ppqPerSample = t.bpm / 60.0 / sr;
     const double ppqEnd = t.ppq + n * ppqPerSample;
 
     const bool jumped = ! wasRunning || std::abs (t.ppq - expectedPpq) > 0.01;
     const bool rec = recording.load() && t.running && ! jumped;
-    if (! rec) { sampleTakes.fill ({}); drumTakes.fill ({}); }
+    if (! rec) { for (int l : laneLayers) lane (l).takes.fill ({}); drumTakes.fill ({}); }
+
+    const bool holding = holdMode.load();          // Click なら、鍵盤を離しても最後まで鳴らす。パッドと同じ
+    // ベースの音には終わりがないので、Click では決まった長さで止める
+    auto liveLength = [&] (int layer) { return layer == bassLayer && ! holding ? (juce::int64) (0.5 * sr) : (juce::int64) -1; };
 
     // パッド。書き込みはパターンを読む前に済ませる
     {
@@ -655,21 +796,28 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
         scope.forEach ([&] (int i)
         {
             const auto e = padQueue[(size_t) i];
-            if (e.down) addEvent ({ 0, 2, e.row, padNote + e.row, -1, false, e.drum, false });
-            else        addEvent ({ 0, 3, e.row, padNote + e.row, 0, true, e.drum, false });
-            if (rec) { if (e.down) beginTake (e.drum, e.row, t.ppq, t); else endTake (e.drum, e.row, t.ppq, t); }
+            if (! juce::isPositiveAndBelow (e.layer, (int) numLayers)) return;
+            if (e.down) addEvent ({ 0, 2, e.row, padNote + e.row, liveLength (e.layer), false, e.layer, false });
+            else        addEvent ({ 0, 3, e.row, padNote + e.row, 0, true, e.layer, false });
+            if (rec) { if (e.down) beginTake (e.layer, e.row, t.ppq, t); else endTake (e.layer, e.row, t.ppq, t); }
         });
     }
+
+    // MIDI: チャンネル 2 = Bass, 3 = Sample2, 10 = ドラム。ほかは keyLayer (ふだんは Sample)
+    auto midiTarget = [&] (const juce::MidiMessage& m)
+    {
+        const int ch = m.getChannel();
+        const int layer = ch == 10 ? (int) drumLayer : ch == 2 ? (int) bassLayer : ch == 3 ? (int) sample2Layer : juce::jlimit (0, numLayers - 1, keyLayer.load());
+        return std::pair<int, int> { layer, m.getNoteNumber() - (layer == bassLayer ? bassLowest : 36) };
+    };
     if (rec)
         for (const auto meta : midi)
         {
             const auto m = meta.getMessage();
             if (! m.isNoteOnOrOff()) continue;
             const double at = t.ppq + juce::jlimit (0, n - 1, meta.samplePosition) * ppqPerSample;
-            const bool drum = m.getChannel() == 10;
-            const int row = m.getNoteNumber() - 36;
-            if (! drum && current != nullptr && row >= current->numSlices) continue;
-            if (m.isNoteOn()) beginTake (drum, row, at, t); else endTake (drum, row, at, t);
+            const auto [layer, row] = midiTarget (m);
+            if (m.isNoteOn()) beginTake (layer, row, at, t); else endTake (layer, row, at, t);
         }
 
     if (t.running)
@@ -700,131 +848,168 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
             }
         };
 
-        advance (clocks[0], stepsPerBar, bars, [&] (int offset, int idx, int total, double stepLen, juce::int64 abs)
+        for (int layer : laneLayers)
         {
-            shownStep = idx;
-            const int slice = steps[(size_t) idx].load();
-            if (p.sample.mute || slice < 0 || abs == skip[numDrums]) return;
-            int cells = 1;                         // つながっているマスの数
-            while (idx + cells < total && steps[(size_t) (idx + cells)].load() == held) ++cells;
-            int dist = 1;
-            while (dist < total && ! (current != nullptr && current->sounds (steps[(size_t) ((idx + dist) % total)].load()))) ++dist;
-            // つないだ音は最後のマスまで鳴らし、GATE は最後のマスにだけ効かせる
-            const auto length = cells > 1 ? (juce::int64) ((cells - 1 + p.sample.gate) * stepLen / ppqPerSample)
-                              : p.sample.gate >= 0.999f ? (juce::int64) -1
-                                                        : juce::jmax ((juce::int64) (0.012 * sr), (juce::int64) (dist * stepLen / ppqPerSample * p.sample.gate));
-            addEvent ({ offset, 1, slice, -1, length, false, false, cells > 1 });
-        });
-        advance (clocks[1], drumStepsPerBar, drumBars, [&] (int offset, int idx, int total, double stepLen, juce::int64 abs)
+            auto& ln = lane (layer);
+            const auto& q = p.at (layer);
+            const Kit* kit = layer == bassLayer ? nullptr : samplers[layer == sample2Layer ? 1 : 0].current.get();
+            advance (clocks[(size_t) layer], ln.perBar, ln.bars, [&] (int offset, int idx, int total, double stepLen, juce::int64 abs)
+            {
+                ln.shownStep = idx;
+                const int row = ln.steps[(size_t) idx].load();
+                if (q.mute || row < 0 || abs == ln.skip) return;
+                int cells = 1;                     // つながっているマスの数
+                while (idx + cells < total && ln.steps[(size_t) (idx + cells)].load() == held) ++cells;
+                if (layer == bassLayer)
+                {
+                    // つないだ音のすぐ次に音があれば、そこまで切らずに鳴らす。Acid はそのまま滑ってつながる
+                    const bool runsOn = cells > 1 && ln.steps[(size_t) ((idx + cells) % total)].load() >= 0;
+                    const auto length = runsOn ? (juce::int64) (cells * stepLen / ppqPerSample) + 64
+                                               : (juce::int64) ((cells - 1 + q.gate) * stepLen / ppqPerSample);
+                    addEvent ({ offset, 1, row, -1, length, false, layer, ln.steps[(size_t) ((idx + total - 1) % total)].load() == held });
+                    return;
+                }
+                int dist = 1;
+                while (dist < total && ! (kit != nullptr && kit->sounds (ln.steps[(size_t) ((idx + dist) % total)].load()))) ++dist;
+                // つないだ音は最後のマスまで鳴らし、GATE は最後のマスにだけ効かせる
+                const auto length = cells > 1 ? (juce::int64) ((cells - 1 + q.gate) * stepLen / ppqPerSample)
+                                  : q.gate >= 0.999f ? (juce::int64) -1
+                                                     : juce::jmax ((juce::int64) (0.012 * sr), (juce::int64) (dist * stepLen / ppqPerSample * q.gate));
+                addEvent ({ offset, 1, row, -1, length, false, layer, cells > 1 });
+            });
+        }
+        advance (clocks[drumLayer], drumStepsPerBar, drumBars, [&] (int offset, int idx, int total, double stepLen, juce::int64 abs)
         {
             shownDrumStep = idx;
             if (p.drums.mute) return;
             for (int d = 0; d < numDrums; ++d)
             {
                 const auto& row = drumSteps[(size_t) d];
-                if (row[(size_t) idx].load() != 1 || abs == skip[(size_t) d]) continue;
+                if (row[(size_t) idx].load() != 1 || abs == drumSkip[(size_t) d]) continue;
                 int cells = 1;
                 while (idx + cells < total && row[(size_t) (idx + cells)].load() == 2) ++cells;
-                addEvent ({ offset, 1, d, -1, cells > 1 ? (juce::int64) (cells * stepLen / ppqPerSample) : (juce::int64) -1, false, true, false });
+                addEvent ({ offset, 1, d, -1, cells > 1 ? (juce::int64) (cells * stepLen / ppqPerSample) : (juce::int64) -1, false, drumLayer, false });
             }
         });
         expectedPpq = ppqEnd;
     }
     else
     {
-        shownStep = -1;
+        for (int l : laneLayers) lane (l).shownStep = -1;
         shownDrumStep = -1;
         if (wasRunning)                           // 停止したら鳴り残さない
         {
-            for (auto& v : voices) if (v.note < 0) v.releasing = true;
+            for (auto& s : samplers) for (auto& v : s.voices) if (v.note < 0) v.releasing = true;
+            for (auto& v : bass.voices) if (v.note < 0) v.releasing = true;
             for (auto& row : drumVoices) for (auto& v : row) if (v.active && ! v.live) v.releasing = true;   // 長いシンバルも
         }
     }
     wasRunning = t.running;
 
-    const int aud = audition.exchange (-1);
-    if (aud >= 0) addEvent ({ 0, 2, aud, -2, -1, false, false, false });
+    for (int l : laneLayers)
+    {
+        const int aud = lane (l).audition.exchange (-1);
+        if (aud >= 0) addEvent ({ 0, 2, aud, -2, l == bassLayer ? (juce::int64) (0.3 * sr) : (juce::int64) -1, false, l, false });
+    }
     const int audDrum = auditionDrum.exchange (-1);
-    if (audDrum >= 0) addEvent ({ 0, 2, audDrum, -2, -1, false, true, false });
+    if (audDrum >= 0) addEvent ({ 0, 2, audDrum, -2, -1, false, drumLayer, false });
 
-    const bool holding = holdMode.load();          // Click なら、鍵盤を離しても最後まで鳴らす。パッドと同じ
     for (const auto meta : midi)
     {
         const auto m = meta.getMessage();
         const int off = juce::jlimit (0, n - 1, meta.samplePosition);
-        const int note = m.getNoteNumber();
-        if (m.getChannel() == 10)                  // MIDI チャンネル10 はドラム (C1 から順に8音)
+        if (m.isNoteOnOrOff())
         {
-            if (m.isNoteOn()) addEvent ({ off, 2, note - 36, note, -1, false, true, false });
-            else if (m.isNoteOff() && holding) addEvent ({ off, 0, note - 36, note, 0, true, true, false });
+            const auto [layer, row] = midiTarget (m);
+            // Hold で弾いているベースは、前の鍵盤を押したまま次を弾くと、つないだ音として扱う
+            if (m.isNoteOn())  addEvent ({ off, 2, row, m.getNoteNumber(), liveLength (layer), false, layer, holding && layer == bassLayer });
+            else if (holding)  addEvent ({ off, 0, row, m.getNoteNumber(), 0, true, layer, false });
         }
-        else if (m.isNoteOn())  addEvent ({ off, 2, note - 36, note, -1, false, false, false });
-        else if (m.isNoteOff()) { if (holding) addEvent ({ off, 0, 0, note, 0, true, false, false }); }
-        else if (m.isAllNotesOff() || m.isAllSoundOff()) addEvent ({ off, 0, 0, -1, 0, true, false, false });
+        else if (m.isAllNotesOff() || m.isAllSoundOff()) addEvent ({ off, 0, 0, -1, 0, true, -1, false });
     }
     std::sort (events.begin(), events.begin() + numEvents,
                [] (auto& a, auto& b) { return a.offset != b.offset ? a.offset < b.offset : a.order < b.order; });
 
     // ---- 音を鳴らす ----
-    auto* l = out.getWritePointer (0);
-    auto* r = out.getWritePointer (1);
-    if (drumBuffer.getNumSamples() < n) drumBuffer.setSize (2, n, false, false, true);
-    drumBuffer.clear (0, n);
-    float* dl = drumBuffer.getWritePointer (0);
-    float* dr = drumBuffer.getWritePointer (1);
+    if (work.getNumSamples() < n) work.setSize (2 * numLayers, n, false, false, true);
+    work.clear (0, n);
+    float *wl[numLayers], *wr[numLayers];
+    for (int l = 0; l < numLayers; ++l) { wl[l] = work.getWritePointer (2 * l); wr[l] = work.getWritePointer (2 * l + 1); }
 
-    const double inc = current == nullptr ? 1.0
-        : current->clip->sampleRate / sr * std::pow (2.0, (p.sample.pitch + p.sample.fine * 0.01) / 12.0);
+    auto ratio = [] (const LayerParams& q) { return std::pow (2.0, (q.pitch + q.fine * 0.01) / 12.0); };
     int done = 0;
     auto renderTo = [&] (int end)
     {
         if (end <= done) return;
-        if (current != nullptr) render (l + done, r + done, end - done, inc);
-        renderDrums (dl + done, dr + done, end - done, p.drums);
+        for (int s = 0; s < 2; ++s)
+            if (auto& smp = samplers[(size_t) s]; smp.current != nullptr)
+            {
+                const int l = s == 1 ? sample2Layer : sampleLayer;
+                smp.render (wl[l] + done, wr[l] + done, end - done, smp.current->clip->sampleRate / sr * ratio (p.at (l)), attackInc, releaseInc);
+            }
+        renderDrums (wl[drumLayer] + done, wr[drumLayer] + done, end - done, p.drums);
+        bass.render (wl[bassLayer] + done, wr[bassLayer] + done, end - done, ratio (p.bass), sr);
         done = end;
     };
+    auto stopNotes = [] (auto& voices, int note) { for (auto& v : voices) if (v.active && (note < 0 || v.note == note)) v.releasing = true; };
     for (int e = 0; e < numEvents; ++e)
     {
         const auto& ev = events[(size_t) e];
         renderTo (ev.offset);
-        if (ev.drum && ev.off)
+        auto& smp = samplers[ev.layer == sample2Layer ? 1 : 0];
+        if (ev.layer < 0) { for (auto& s : samplers) stopNotes (s.voices, -1); stopNotes (bass.voices, -1); }
+        else if (ev.layer == drumLayer)
         {
-            if (juce::isPositiveAndBelow (ev.slice, (int) numDrums))
-                for (auto& v : drumVoices[(size_t) ev.slice]) if (v.active && v.live) v.releasing = true;
+            if (! ev.off) triggerDrum (ev.row, ev.length, ev.note != -1);
+            else if (juce::isPositiveAndBelow (ev.row, (int) numDrums))
+                for (auto& v : drumVoices[(size_t) ev.row]) if (v.active && v.live) v.releasing = true;
         }
-        else if (ev.drum) triggerDrum (ev.slice, ev.length, ev.note != -1);
-        else if (ev.off)
-        {
-            for (auto& v : voices)
-                if (v.active && (ev.note < 0 || v.note == ev.note)) v.releasing = true;
-        }
-        else trigger (ev.slice, ev.note, ev.length, ev.sustain);
+        else if (ev.off) { if (ev.layer == bassLayer) stopNotes (bass.voices, ev.note); else stopNotes (smp.voices, ev.note); }
+        else if (ev.layer == bassLayer) bass.trigger (ev.row, ev.note, ev.length, ev.sustain, sr);
+        else smp.trigger (ev.row, ev.note, ev.length, ev.sustain);
     }
     renderTo (n);
 
     // ---- レイヤーごとに仕上げて、混ぜる ----
-    chains[0].process (l, r, n, p.sample, t, ppqPerSample, scopes[0]);
-    chains[1].process (dl, dr, n, p.drums, t, ppqPerSample, scopes[1]);
+    auto* l = out.getWritePointer (0);
+    auto* r = out.getWritePointer (1);
+    for (int k = 0; k < numLayers; ++k)
+    {
+        auto& q = quiet[(size_t) k];
+        const bool sounding = juce::jmax (work.getMagnitude (2 * k, 0, n), work.getMagnitude (2 * k + 1, 0, n)) > 0.0f;
+        q = sounding ? 0 : juce::jmin (q, 1 << 28) + n;
+        if (q > sr * 6.0)                          // 残響も消えたら休む。鳴らないレイヤーは負荷にならない
+        {
+            if (! chains[(size_t) k].firstBlock) for (auto& s : scopes[(size_t) k].data) s.store (0.0f, std::memory_order_relaxed);
+            chains[(size_t) k].firstBlock = true;
+            continue;
+        }
+        chains[(size_t) k].process (wl[k], wr[k], n, p.at (k), t, ppqPerSample, scopes[(size_t) k]);
+        juce::FloatVectorOperations::add (l, wl[k], n);
+        juce::FloatVectorOperations::add (r, wr[k], n);
+    }
     auto limit = [this] (float x)                  // 重なって大きくなりすぎた山だけを丸める
     {
         const float a = std::abs (x);
         peakBeforeLimit = juce::jmax (peakBeforeLimit, a);
         return a <= 0.85f ? x : std::copysign (0.85f + 0.149f * std::tanh ((a - 0.85f) / 0.149f), x);
     };
-    for (int i = 0; i < n; ++i)
-    {
-        l[i] = limit (l[i] + dl[i]);
-        r[i] = limit (r[i] + dr[i]);
-    }
+    for (int i = 0; i < n; ++i) { l[i] = limit (l[i]); r[i] = limit (r[i]); }
 
     int mask = 0;
     for (int d = 0; d < numDrums; ++d)
         for (auto& v : drumVoices[(size_t) d]) if (v.active && ! v.releasing && v.decay > 0.05f) mask |= 1 << d;
     shownDrums = mask;
 
-    const Voice* shown = nullptr;
-    for (auto& v : voices) if (v.active && ! v.releasing) shown = &v;
-    shownSlice = shown != nullptr ? shown->slice : -1;
-    if (shown != nullptr) shownPos = (float) (shown->pos / current->clip->audio.getNumSamples());
+    for (auto& s : samplers)
+    {
+        const Voice* shown = nullptr;
+        for (auto& v : s.voices) if (v.active && ! v.releasing) shown = &v;
+        s.shown = shown != nullptr ? shown->slice : -1;
+        if (shown != nullptr) s.shownPos = (float) (shown->pos / s.current->clip->audio.getNumSamples());
+    }
+    int pitch = -1;
+    for (auto& v : bass.voices) if (v.active && ! v.releasing) pitch = v.pitch;
+    bass.shown = pitch;
 }
 }

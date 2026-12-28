@@ -13,6 +13,9 @@ constexpr int maxBars = 8, maxStepsPerBar = 32;
 constexpr int maxSteps = maxBars * maxStepsPerBar;
 constexpr int numDrums = 10;                    // ドラムの行の数
 constexpr int numSounds = 12;                   // 内蔵音の数。先頭の numDrums 個が最初の並び
+enum Layer { sampleLayer, drumLayer, bassLayer, sample2Layer, numLayers };   // 0 と 1 は前の版からの番号
+constexpr int bassNotes = 36, bassLowest = 24;  // ベースの音域。MIDI 24 から3オクターブ
+constexpr int numBassSounds = 4;
 constexpr int rest = -1, held = -2;           // マス目の値。held = 前のマスからつながっている
 
 // 読み込んだ範囲の音。作った後は書き換えない。
@@ -51,6 +54,21 @@ extern const char* const drumNames[numSounds];
 extern const float drumDefaultLevels[numSounds];
 Clip::Ptr synthDrum (int type);
 
+// ベースの音源。1音ぶん。録音素材は使わず、すべて計算で作る
+extern const char* const bassNames[numBassSounds];
+struct BassVoice
+{
+    void start (int sound, double midi, double rate);
+    void slideTo (double midi);                   // 弾き直さずに、音の高さだけなめらかに移す
+    double tick (double tune);                    // tune は高さの倍率
+    int sound = 0;
+private:
+    double saw (double& phase, double step);
+    double lowpass (double in, double hz, double damping, int stage);
+    double sr = 48000, freq = 55, target = 55, t = 0, phase = 0, phase2 = 0, phase3 = 0, ic1[2] {}, ic2[2] {};
+};
+double midiHz (double midi);
+
 // 音の立ち上がりの候補。position は 0..1
 struct Onset { double position; float strength; };
 std::vector<Onset> findOnsets (const Clip&);
@@ -63,7 +81,12 @@ struct LayerParams
     float volumeDb = 0;
     bool  mute = false;                           // パターンだけを止める
 };
-struct EngineParams { LayerParams sample, drums; };
+struct EngineParams
+{
+    LayerParams sample, drums, bass, sample2;
+    LayerParams& at (int l) { return l == drumLayer ? drums : l == bassLayer ? bass : l == sample2Layer ? sample2 : sample; }
+    const LayerParams& at (int l) const { return const_cast<EngineParams*> (this)->at (l); }
+};
 
 struct Transport
 {
@@ -76,16 +99,62 @@ class Engine
 {
 public:
     void prepare (double sampleRate);
-    void setKit (Kit::Ptr);                       // オーディオスレッド以外から
+    void setKit (Kit::Ptr, int source = 0);       // オーディオスレッド以外から。source 1 = Sample2
     void setDrums (DrumKit::Ptr);                 // 同上
     void collectGarbage();                        // 同上。定期的に呼ぶ
     void process (juce::AudioBuffer<float>&, const juce::MidiBuffer&, const EngineParams&, const Transport&);
 
-    std::array<std::atomic<int>, maxSteps> steps; // 0以上 = 切れ端の番号。小節順に詰めて並べる
-    std::atomic<int> bars { 1 }, drumBars { 1 };           // 小節数も
-    std::atomic<int> stepsPerBar { 16 }, drumStepsPerBar { 16 };   // 1小節の分割数もレイヤーごと
-    std::atomic<int> audition { -1 };             // 画面からの試聴
-    std::atomic<int> shownStep { -1 }, shownDrumStep { -1 }, shownSlice { -1 };
+    struct Voice
+    {
+        bool active = false, releasing = false;
+        bool sustain = false;                     // つないだ音。切れ端の終わりを越えて鳴らし続ける
+        int slice = 0, note = -1;
+        double pos = 0, start = 0, end = 0;
+        juce::int64 samplesLeft = -1;             // -1 = 長さ指定なし
+        float gain = 1, env = 0;
+    };
+    // 叩いた音を書き込むための覚え書き
+    struct Take { int step = -1; juce::int64 abs = 0; };
+    // 一度に1音だけ鳴るレイヤーのマス目。値は切れ端の番号か、ベースの音の高さ
+    struct Lane
+    {
+        std::array<std::atomic<int>, maxSteps> steps;     // 小節順に詰めて並べる
+        std::atomic<int> bars { 1 }, perBar { 16 };
+        std::atomic<int> audition { -1 };         // 画面からの試聴
+        std::atomic<int> shownStep { -1 }, shown { -1 };  // 今のマスと、鳴っている切れ端 (音)
+        std::array<Take, maxSlices + bassNotes> takes;
+        juce::int64 skip = 0;                     // 書き込んだ直後の二度鳴りを防ぐ
+    };
+    // 録音を刻んで鳴らすレイヤー。Sample と Sample2 で同じものを使う
+    struct Sampler : Lane
+    {
+        std::atomic<float> shownPos { 0.0f };     // Clip 内の再生位置 0..1
+        Kit::Ptr current, pending, trash;
+        std::array<Voice, 8> voices;
+        void trigger (int slice, int note, juce::int64 length, bool sustain);
+        void render (float* l, float* r, int n, double inc, float attackInc, float releaseInc);
+    };
+    struct Bass : Lane
+    {
+        std::atomic<int> sound { 0 };
+        struct Playing { bool active = false, releasing = false; int note = -1, pitch = 0; juce::int64 left = -1; double env = 0; BassVoice voice; };
+        std::array<Playing, 4> voices;
+        void trigger (int pitch, int note, juce::int64 length, bool slide, double sr);
+        void render (float* l, float* r, int n, double tune, double sr);
+    };
+    std::array<Sampler, 2> samplers;              // 0 = Sample, 1 = Sample2
+    Bass bass;
+    Lane& lane (int layer) { return layer == bassLayer ? static_cast<Lane&> (bass) : samplers[layer == sample2Layer ? 1 : 0]; }
+    const Lane& lane (int layer) const { return const_cast<Engine*> (this)->lane (layer); }
+    // Sample の近道
+    std::array<std::atomic<int>, maxSteps>& steps { samplers[0].steps };
+    std::atomic<int>& bars { samplers[0].bars };
+    std::atomic<int>& stepsPerBar { samplers[0].perBar };
+    std::atomic<int>& audition { samplers[0].audition };
+    std::atomic<int>& shownStep { samplers[0].shownStep };
+    std::atomic<int>& shownSlice { samplers[0].shown };
+
+    std::atomic<int> drumBars { 1 }, drumStepsPerBar { 16 }, shownDrumStep { -1 };
     // ドラム: 音ごとのマス目 (1 = 鳴らす, 2 = 前からつながる) と、音量・高さ
     std::array<std::array<std::atomic<juce::uint8>, maxSteps>, numDrums> drumSteps;
     std::array<std::atomic<float>, numDrums> drumLevelDb, drumTune;
@@ -93,7 +162,8 @@ public:
     std::atomic<int> shownDrums { 0 };            // 鳴っている音のビット
 
     // ---- パッド ----
-    void pad (bool drum, int row, bool down);     // 画面スレッドから。鳴らす / 指を離す
+    void pad (int layer, int row, bool down);     // 画面スレッドから。鳴らす / 指を離す
+    std::atomic<int> keyLayer { sampleLayer };    // MIDI チャンネル1 で弾くレイヤー
     std::atomic<bool> recording { false };        // 叩いた音 (MIDI も) を、いちばん近いマスへ書き込む
     std::atomic<bool> holdMode { false };         // 押していた長さを、つないだ音として書き込む
     std::atomic<bool> recorded { false };         // 書き込みがあったことを画面へ知らせる
@@ -105,7 +175,7 @@ public:
         std::array<std::atomic<float>, scopeSize> data;
         std::atomic<int> pos { 0 };
     };
-    std::array<Scope, 2> scopes;                  // 0 = サンプル, 1 = ドラム
+    std::array<Scope, numLayers> scopes;
     float peakBeforeLimit = 0;                    // 書き出し時の確認用
 
     // フィルターの周波数。画面の曲線と音で同じ式を使う
@@ -116,50 +186,33 @@ public:
     static float lowPassDry (float v)      { return juce::jlimit (0.0f, 1.0f, (v - 0.95f) * 20.0f); }   // 効きなしの位置では素通し
     static float highPassWet (float v)     { return juce::jlimit (0.0f, 1.0f, v * 20.0f); }
 
-    std::atomic<float> shownPos { 0.0f };         // Clip 内の再生位置 0..1
-
     Engine();
 
 private:
-    struct Voice
-    {
-        bool active = false, releasing = false;
-        bool sustain = false;                     // つないだ音。切れ端の終わりを越えて鳴らし続ける
-        int slice = 0, note = -1;
-        double pos = 0, start = 0, end = 0;
-        juce::int64 samplesLeft = -1;             // -1 = 長さ指定なし
-        float gain = 1, env = 0;
-    };
-    struct Event { int offset, order, slice, note; juce::int64 length; bool off, drum, sustain; };
+    struct Event { int offset, order, row, note; juce::int64 length; bool off; int layer; bool sustain; };   // layer -1 = 全部
     struct DrumVoice { bool active = false, releasing = false, live = false; juce::int64 hold = -1; double pos = 0; float env = 1, decay = 1; };
 
-    void trigger (int slice, int note, juce::int64 length, bool sustain);
-    void render (float* l, float* r, int n, double inc);
     void triggerDrum (int track, juce::int64 hold, bool live);
     void renderDrums (float* l, float* r, int n, const LayerParams&);
     void addEvent (const Event&);
 
     double sr = 44100.0;
     juce::SpinLock kitLock;
-    Kit::Ptr current, pending, trash;
     DrumKit::Ptr drums, drumsPending, drumsTrash;
     std::array<std::array<DrumVoice, 2>, numDrums> drumVoices;
-    juce::AudioBuffer<float> drumBuffer;
+    juce::AudioBuffer<float> work;                // レイヤーごとの音を作る場所
+    std::array<int, numLayers> quiet {};          // 音が途切れてからの長さ。長く続いたら計算を休む
 
     static constexpr int padNote = 1000;          // パッドの音につける番号 (MIDI ノートと重ならない)
-    struct PadEvent { bool drum, down; int row; };
+    struct PadEvent { int layer; bool down; int row; };
     juce::AbstractFifo padFifo { 128 };
     std::array<PadEvent, 128> padQueue;
 
-    // 叩いた音を書き込むための覚え書き
-    struct Take { int step = -1; juce::int64 abs = 0; double ppq = 0; };
-    std::array<Take, maxSlices> sampleTakes;
     std::array<Take, numDrums> drumTakes;
-    std::array<juce::int64, numDrums + 1> skip;   // 書き込んだ直後の二度鳴りを防ぐ。最後の1つはサンプル用
-    void beginTake (bool drum, int row, double ppq, const Transport&);
-    void endTake (bool drum, int row, double ppq, const Transport&);
+    std::array<juce::int64, numDrums> drumSkip;
+    void beginTake (int layer, int row, double ppq, const Transport&);
+    void endTake (int layer, int row, double ppq, const Transport&);
 
-    std::array<Voice, 8> voices;
     std::array<Event, 2048> events;
     int numEvents = 0;
 
@@ -171,7 +224,7 @@ private:
         int lastPerBar = 0;
         double lastBarLength = 0;
     };
-    std::array<Clock, 2> clocks;
+    std::array<Clock, numLayers> clocks;
 
     float attackInc = 0.01f, releaseInc = 0.01f;
 
@@ -234,6 +287,6 @@ public:                                            // 単体で試せるよう�
         std::array<Shaper, 2> shapers;
         Reverb reverb;
     };
-    std::array<Chain, 2> chains;
+    std::array<Chain, numLayers> chains;
 };
 }

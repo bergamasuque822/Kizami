@@ -22,6 +22,9 @@ juce::Colour sliceColour (int i, int n)
     return n > 8 && (i & 1) ? base.brighter (0.25f) : base;
 }
 
+// ベースの音の色。同じ音名はオクターブが違っても同じ色
+juce::Colour noteColour (int note) { return sliceColour (note % 12 * 8 / 12, 8); }
+
 juce::Font font (float h, bool bold = false)
 {
     juce::SharedResourcePointer<KizamiFonts> f;
@@ -370,8 +373,9 @@ void SliceView::refresh()
 
 void SliceView::tick()
 {
-    const int p = proc.engine.shownSlice;
-    const float q = proc.engine.shownPos;
+    const auto& s = proc.engine.samplers[(size_t) proc.source()];
+    const int p = s.shown;
+    const float q = s.shownPos;
     if (p != playing || (p >= 0 && q != pos)) { playing = p; pos = q; repaint(); }
 }
 
@@ -424,7 +428,7 @@ void SliceView::mouseDown (const juce::MouseEvent& e)
     fresh = true;
     if (dragging > 0 || view.clip == nullptr) return;
     for (int i = 0; i < view.numSlices; ++i)
-        if (e.x < view.bounds[(size_t) i + 1] * getWidth()) { proc.engine.audition = i; break; }
+        if (e.x < view.bounds[(size_t) i + 1] * getWidth()) { proc.engine.samplers[(size_t) proc.source()].audition = i; break; }
 }
 
 void SliceView::mouseDrag (const juce::MouseEvent& e)
@@ -471,100 +475,147 @@ void BarTabs::mouseDown (const juce::MouseEvent& e)
 }
 
 //==============================================================================
-juce::Rectangle<float> StepGrid::cell (int st, int sl) const
+juce::Rectangle<float> StepGrid::cell (int st, int line) const
 {
-    const float cw = (float) (getWidth() - padW) / (float) perBar, ch = (float) getHeight() / (float) slices;
-    return { (float) padW + (float) st * cw, (float) sl * ch, cw, ch };
+    const float cw = (float) (gridRight() - padW) / (float) perBar, ch = (float) getHeight() / (float) juce::jmax (1, shownRows());
+    return { (float) padW + (float) st * cw, (float) (line - top) * ch, cw, ch };
 }
 
-bool StepGrid::locate (juce::Point<int> p, int& st, int& sl) const
+bool StepGrid::locate (juce::Point<int> p, int& st, int& row) const
 {
-    sl = juce::jlimit (0, slices - 1, p.y * slices / juce::jmax (1, getHeight()));
-    st = (int) std::floor ((float) (p.x - padW) * (float) perBar / (float) (getWidth() - padW));
+    if (rows.empty()) return false;
+    row = rows[(size_t) juce::jlimit (0, (int) rows.size() - 1, top + juce::jlimit (0, shownRows() - 1, p.y * shownRows() / juce::jmax (1, getHeight())))].value;
+    st = (int) std::floor ((float) (p.x - padW) * (float) perBar / (float) (gridRight() - padW));
     return p.x >= padW && st < perBar;
+}
+
+void StepGrid::scrollTo (int t)
+{
+    t = juce::jlimit (0, (int) rows.size() - shownRows(), t);
+    if (t != top) { top = t; repaint(); }
 }
 
 void StepGrid::refresh()
 {
-    const auto v = proc.getView();
-    slices = v.numSlices;
-    removed = v.removed;
-    perBar = proc.engine.stepsPerBar;
+    const int was = layer;
+    const int below = was == bassLayer && proc.layer == bassLayer && ! rows.empty() ? (int) rows.size() - top : 0;
+    layer = proc.layer == drumLayer ? (int) sampleLayer : proc.layer.load();
+    rows.clear();
+    if (layer == bassLayer)
+    {
+        const auto b = proc.getBass();
+        for (int n : proc.bassRows (true))
+            rows.insert (rows.begin(), { n, KizamiProcessor::noteName (n), noteColour (n), false, n % 12 == b.root });
+    }
+    else
+    {
+        const auto v = proc.getView (layer == sample2Layer ? 1 : 0);
+        for (int i = 0; i < v.numSlices; ++i) rows.push_back ({ i, juce::String (i + 1), sliceColour (i, v.numSlices), v.removed[(size_t) i], false });
+    }
+    // 行が増えても、下から数えた位置を保つ。はじめは一番低い音から見せる
+    top = juce::jlimit (0, (int) rows.size() - shownRows(), below > 0 ? (int) rows.size() - below : (int) rows.size());
+    perBar = proc.engine.lane (layer).perBar;
     repaint();
 }
 
 void StepGrid::tick()
 {
-    const int s = proc.engine.shownStep - bar * perBar, p = proc.engine.shownSlice, b = proc.beatsPerBar;
+    const auto& ln = proc.engine.lane (layer);
+    const int s = ln.shownStep - bar * perBar, p = ln.shown, b = proc.beatsPerBar;
     const int now = juce::isPositiveAndBelow (s, perBar) ? s : -1;
     if (now != step || p != playing || b != beats) { step = now; playing = p; beats = b; repaint(); }
 }
 
 void StepGrid::paint (juce::Graphics& g)
 {
-    const float w = (float) getWidth(), h = (float) getHeight();
+    const float w = (float) gridRight(), h = (float) getHeight();
     const int group = perBar % beats == 0 ? perBar / beats : perBar % 4 == 0 ? perBar / 4 : juce::jmax (1, perBar / 2);   // 拍の区切り
-    const bool muted = proc.params.getRawParameterValue ("mute")->load() > 0.5f;
+    const bool muted = proc.params.getRawParameterValue (juce::String (KizamiProcessor::prefix[layer]) + "mute")->load() > 0.5f;
     g.fillAll (cDisplay);
+    if (scrolls())
+    {
+        const float full = (float) rows.size(), y = (float) top / full * h, len = (float) shownRows() / full * h;
+        g.setColour (cChrome);
+        g.fillRect (w, 0.0f, 12.0f, h);
+        g.setColour (scrolling ? cDim : cLineHi);
+        g.fillRoundedRectangle (w + 3.0f, y + 2.0f, 6.0f, len - 4.0f, 3.0f);
+    }
+    g.reduceClipRegion (0, 0, gridRight(), getHeight());
 
     for (int st = 0; st < perBar; st += group * 2) // 1拍おきに少し明るく
     {
         g.setColour (juce::Colour (0xff15181b));
-        g.fillRect (cell (st, 0).withHeight (h).withWidth (cell (0, 0).getWidth() * (float) group));
+        g.fillRect (cell (st, top).withHeight (h).withWidth (cell (0, 0).getWidth() * (float) group));
     }
-    if (step >= 0) { g.setColour (cText.withAlpha (0.07f)); g.fillRect (cell (step, 0).withHeight (h)); }
+    if (step >= 0) { g.setColour (cText.withAlpha (0.07f)); g.fillRect (cell (step, top).withHeight (h)); }
 
-    for (int sl = 0; sl <= slices; ++sl) { g.setColour (cLine.withAlpha (0.75f)); g.fillRect (0.0f, cell (0, sl).getY(), w, 1.0f); }
+    for (int k = 0; k <= shownRows(); ++k) { g.setColour (cLine.withAlpha (0.75f)); g.fillRect (0.0f, cell (0, top + k).getY(), w, 1.0f); }
     for (int st = 0; st < perBar; ++st)
     {
         g.setColour (st % group == 0 ? cLineHi : cLine);
         g.fillRect (cell (st, 0).getX(), 0.0f, 1.0f, h);
     }
 
-    for (int sl = 0; sl < slices; ++sl)
+    for (int k = top; k < top + shownRows(); ++k)
     {
-        const auto c = sliceColour (sl, slices);
-        const auto row = cell (0, sl);
-        auto pad = juce::Rectangle<float> (0, row.getY() + 1.0f, (float) padW, row.getHeight() - 1.0f);
-        g.setColour (sl == playing ? c.withAlpha (0.45f) : cChrome.darker (0.15f));
+        const auto& r = rows[(size_t) k];
+        const auto area = cell (0, k);
+        auto pad = juce::Rectangle<float> (0, area.getY() + 1.0f, (float) padW, area.getHeight() - 1.0f);
+        g.setColour (r.value == playing ? r.colour.withAlpha (0.45f) : r.strong ? cControl : cChrome.darker (0.15f));   // キーの主音の行は少し明るく
         g.fillRect (pad);
-        g.setColour (c);
+        g.setColour (r.colour);
         g.fillRect (pad.withWidth (3.0f));
     }
-    for (int sl = 0; sl < slices; ++sl)
+    for (int k = top; k < top + shownRows(); ++k)
     {
-        const float rh = cell (0, sl).getHeight();
-        if (rh < 12.0f && sl % 2 != 0) continue;   // 行が細いときは1つおきに番号を出す
-        g.setColour (removed[(size_t) sl] ? cLineHi : sl == playing ? cText : cDim);
+        const auto& r = rows[(size_t) k];
+        const float rh = cell (0, k).getHeight();
+        if (rh < 12.0f && k % 2 != 0) continue;    // 行が細いときは1つおきに番号を出す
+        g.setColour (r.off ? cLineHi : r.value == playing || r.strong ? cText : cDim);
         g.setFont (font (rh >= 16.0f ? 14.0f : 12.0f));
-        g.drawText (juce::String (sl + 1), juce::Rectangle<float> (30.0f, 14.0f).withCentre ({ 25.0f, juce::jmax (7.0f, cell (0, sl).getCentreY()) }),
+        g.drawText (r.label, juce::Rectangle<float> (34.0f, 14.0f).withCentre ({ 27.0f, juce::jmax (7.0f, cell (0, k).getCentreY()) }),
                     juce::Justification::centredLeft);
     }
 
+    const auto& steps = proc.engine.lane (layer).steps;
     for (int st = 0; st < perBar; ++st)
     {
         int at = bar * perBar + st;
-        const bool tail = proc.engine.steps[(size_t) at] == held;
-        while (at > 0 && proc.engine.steps[(size_t) at] == held) --at;    // つながった音の先頭を探す
-        const int sl = proc.engine.steps[(size_t) at];
-        if (! juce::isPositiveAndBelow (sl, slices)) continue;
-        const auto r = cell (st, sl).withTrimmedLeft (1.0f).withTrimmedTop (1.0f);
-        const auto c = tail ? sliceColour (sl, slices).darker (0.25f) : sliceColour (sl, slices);
-        g.setColour (muted || removed[(size_t) sl] ? c.withMultipliedSaturation (0.3f).withAlpha (0.35f) : st == step ? c.brighter (0.55f) : c);
+        const bool tail = steps[(size_t) at] == held;
+        while (at > 0 && steps[(size_t) at] == held) --at;    // つながった音の先頭を探す
+        const int value = steps[(size_t) at];
+        const auto it = std::find_if (rows.begin(), rows.end(), [value] (const Row& r) { return r.value == value; });
+        if (value < 0 || it == rows.end()) continue;
+        const auto r = cell (st, (int) (it - rows.begin())).withTrimmedLeft (1.0f).withTrimmedTop (1.0f);
+        const auto c = tail ? it->colour.darker (0.25f) : it->colour;
+        g.setColour (muted || it->off ? c.withMultipliedSaturation (0.3f).withAlpha (0.35f) : st == step ? c.brighter (0.55f) : c);
         auto box = r.reduced (juce::jmin (1.0f, r.getHeight() * 0.1f));
         g.fillRect (tail ? box.withLeft (box.getX() - 3.0f) : box);
     }
 }
 
+void StepGrid::mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails& d)
+{
+    if (! scrolls()) return;
+    wheel += d.deltaY * 8.0f;
+    const int lines = (int) wheel;
+    wheel -= (float) lines;
+    if (lines != 0) scrollTo (top - lines);
+}
+
 void StepGrid::mouseDown (const juce::MouseEvent& e)
 {
     int st, sl;
+    scrolling = scrolls() && e.x >= gridRight();
+    if (scrolling) { mouseDrag (e); return; }
     if (e.mods.isPopupMenu())
     {
-        if (! locate (e.getPosition(), st, sl) && onMenu) onMenu (sl);
+        if (! locate (e.getPosition(), st, sl) && onMenu && layer != bassLayer) onMenu (sl);
         return;
     }
-    if (! locate (e.getPosition(), st, sl)) { proc.engine.audition = sl; erasing = false; return; }
+    if (rows.empty()) return;
+    auto& audition = proc.engine.lane (layer).audition;
+    if (! locate (e.getPosition(), st, sl)) { audition = sl; erasing = false; return; }
     using P = KizamiProcessor;
     proc.pushUndo();
     st += bar * perBar;
@@ -572,17 +623,22 @@ void StepGrid::mouseDown (const juce::MouseEvent& e)
     downStep = st; downRow = sl;
     linking = proc.linkMode || e.mods.isShiftDown();
     auto p = before;
-    erasing = ! linking && P::cellAt (p, 0, sl, st) != P::Cell::empty;
-    if (linking)      P::link (p, 0, sl, st);
-    else if (erasing) P::erase (p, 0, sl, st);
-    else              P::place (p, 0, sl, st);
+    erasing = ! linking && P::cellAt (p, layer, sl, st) != P::Cell::empty;
+    if (linking)      P::link (p, layer, sl, st);
+    else if (erasing) P::erase (p, layer, sl, st);
+    else              P::place (p, layer, sl, st);
     proc.applyPattern (p);
-    if (! erasing && ! proc.preview && ! proc.hostPlaying) proc.engine.audition = sl;
+    if (! erasing && ! proc.preview && ! proc.hostPlaying) audition = sl;
     repaint();
 }
 
 void StepGrid::mouseDrag (const juce::MouseEvent& e)
 {
+    if (scrolling)
+    {
+        scrollTo (juce::roundToInt ((float) e.y / (float) juce::jmax (1, getHeight()) * (float) rows.size() - (float) shownRows() * 0.5f));
+        return;
+    }
     if (e.mods.isPopupMenu()) return;
     using P = KizamiProcessor;
     int st, sl;
@@ -592,18 +648,62 @@ void StepGrid::mouseDrag (const juce::MouseEvent& e)
     {
         if (st == downStep && ! e.mouseWasDraggedSinceMouseDown()) return;
         auto p = before;
-        if (st == downStep) P::link (p, 0, downRow, st); else P::drawLong (p, 0, downRow, downStep, st);
+        if (st == downStep) P::link (p, layer, downRow, st); else P::drawLong (p, layer, downRow, downStep, st);
         proc.applyPattern (p);
     }
     else
     {
         auto p = proc.getPattern();
-        if (erasing) P::erase (p, 0, sl, st);
-        else if (P::cellAt (p, 0, sl, st) != P::Cell::start) P::place (p, 0, sl, st);
+        if (erasing) P::erase (p, layer, sl, st);
+        else if (P::cellAt (p, layer, sl, st) != P::Cell::start) P::place (p, layer, sl, st);
         proc.applyPattern (p);
     }
     repaint();
 }
+
+//==============================================================================
+void BassView::refresh()
+{
+    const int s = proc.getBass().sound;
+    if (s == sound && ! wave.empty()) return;
+    sound = s;
+    BassVoice v;                                   // 0.5秒ぶんを実際に鳴らして形にする
+    v.start (sound, bassLowest + note, 24000.0);
+    wave.resize (12000);
+    for (auto& x : wave) x = (float) v.tick (1.0);
+    repaint();
+}
+
+void BassView::tick()
+{
+    const int now = proc.engine.bass.shown;
+    if (now == lit) return;
+    lit = now;
+    if (now >= 0 && now != note) { note = now; sound = -1; refresh(); }
+    repaint();
+}
+
+void BassView::paint (juce::Graphics& g)
+{
+    const float w = (float) getWidth(), h = (float) getHeight(), mid = h * 0.5f;
+    g.fillAll (cDisplay);
+    g.setColour (cLine);
+    g.fillRect (0.0f, mid, w, 1.0f);
+    juce::Path p;
+    const int n = (int) wave.size();
+    for (int i = 0; i < n; ++i)
+    {
+        const float x = (float) i / (float) n * w, y = mid - juce::jlimit (-1.0f, 1.0f, wave[(size_t) i] * 1.35f) * (h * 0.5f - 6.0f);
+        if (i == 0) p.startNewSubPath (x, y); else p.lineTo (x, y);
+    }
+    g.setColour (lit >= 0 ? noteColour (note).brighter (0.2f) : noteColour (note).withMultipliedAlpha (0.8f));
+    g.strokePath (p, juce::PathStrokeType (1.3f));
+    g.setColour (cDim);
+    g.setFont (font (13.0f));
+    g.drawText (KizamiProcessor::noteName (note), getWidth() - 70, 4, 62, 16, juce::Justification::centredRight);
+}
+
+void BassView::mouseDown (const juce::MouseEvent&) { proc.engine.bass.audition = note; }
 
 //==============================================================================
 juce::Rectangle<float> DrumGrid::cell (int st, int t) const
@@ -725,17 +825,18 @@ juce::Rectangle<int> PadGrid::area (int i) const
 {
     const int rowsN = (count + columns - 1) / juce::jmax (1, columns), gap = 6, m = 10;
     const float w = (float) (getWidth() - 2 * m + gap) / (float) columns, h = (float) (getHeight() - 8 + gap) / (float) juce::jmax (1, rowsN);
-    const int c = i % columns, r = i / columns;
+    const int c = i % columns, r = layer == bassLayer ? rowsN - 1 - i / columns : i / columns;    // ベースは低い音を下に
     return juce::Rectangle<float> ((float) m + (float) c * w, 2.0f + (float) r * h, w - (float) gap, h - (float) gap).toNearestInt();
 }
 
 void PadGrid::refresh()
 {
-    if (layer != proc.layer) releaseAll();
+    if (layer != proc.layer || (layer == bassLayer && notes != proc.bassRows (false))) releaseAll();
     view = proc.getView();
     layer = proc.layer;
-    count = layer == 1 ? (int) numDrums : view.clip != nullptr ? view.numSlices : 0;
-    columns = count <= 4 ? 2 : count <= 6 ? 3 : count <= 8 ? 4 : count <= 10 ? 5 : count <= 16 ? 4 : count <= 24 ? 6 : 8;
+    notes = proc.bassRows (false);
+    count = layer == drumLayer ? (int) numDrums : layer == bassLayer ? (int) notes.size() : view.clip != nullptr ? view.numSlices : 0;
+    columns = layer == bassLayer ? count / 3 : count <= 4 ? 2 : count <= 6 ? 3 : count <= 8 ? 4 : count <= 10 ? 5 : count <= 16 ? 4 : count <= 24 ? 6 : 8;
     waves = {};
     repaint();
 }
@@ -743,7 +844,7 @@ void PadGrid::refresh()
 void PadGrid::tick()
 {
     if (! isVisible()) return;
-    const int now = layer == 1 ? proc.engine.shownDrums.load() : proc.engine.shownSlice.load();
+    const int now = layer == drumLayer ? proc.engine.shownDrums.load() : proc.engine.lane (layer).shown.load();
     if (now != lit) { lit = now; repaint(); }
 }
 
@@ -757,14 +858,14 @@ void PadGrid::paint (juce::Graphics& g)
         g.drawText ("Open a recording, or switch to Drums.", getLocalBounds(), juce::Justification::centred);
         return;
     }
-    if (! waves.isValid())                         // 音の形は変わったときだけ描き直す
+    if (! waves.isValid() && layer != bassLayer)   // 音の形は変わったときだけ描き直す
     {
         waves = juce::Image (juce::Image::ARGB, juce::jmax (1, getWidth()), juce::jmax (1, getHeight()), true);
         juce::Graphics w (waves);
         for (int i = 0; i < count; ++i)
         {
             const auto* clip = layer == 1 ? view.drums[(size_t) i].clip.get() : view.clip.get();
-            if (clip == nullptr || (layer == 0 && view.removed[(size_t) i])) continue;
+            if (clip == nullptr || (layer != drumLayer && view.removed[(size_t) i])) continue;
             const auto r = area (i).withTrimmedLeft (4);
             const int len = clip->audio.getNumSamples();
             const int a = layer == 1 ? 0 : (int) (view.bounds[(size_t) i] * len), b = layer == 1 ? len : (int) (view.bounds[(size_t) i + 1] * len);
@@ -782,23 +883,23 @@ void PadGrid::paint (juce::Graphics& g)
     for (int i = 0; i < count; ++i)
     {
         const auto r = area (i);
-        const auto c = sliceColour (i, count);
+        const auto c = layer == bassLayer ? noteColour (notes[(size_t) i]) : sliceColour (i, count);
         const bool hit = std::any_of (down.begin(), down.end(), [i] (auto& d) { return d.second == i; });
-        const bool now = layer == 1 ? ((lit >> i) & 1) != 0 : lit == i;
+        const bool now = layer == 1 ? ((lit >> i) & 1) != 0 : lit == valueOf (i);
         g.setColour (juce::Colour (0xff17191d).interpolatedWith (c, hit ? 0.7f : now ? 0.26f : 0.0f));
         g.fillRoundedRectangle (r.toFloat(), 4.0f);
     }
-    g.drawImageAt (waves, 0, 0);
+    if (layer != bassLayer) g.drawImageAt (waves, 0, 0);
     for (int i = 0; i < count; ++i)
     {
         const auto r = area (i);
         g.setColour (cLine);
         g.drawRoundedRectangle (r.toFloat().reduced (0.5f), 4.0f, 1.0f);
-        const bool empty = layer == 1 ? view.drums[(size_t) i].clip == nullptr : view.removed[(size_t) i];
-        g.setColour (empty ? cLineHi : sliceColour (i, count));
+        const bool empty = layer == drumLayer ? view.drums[(size_t) i].clip == nullptr : layer != bassLayer && view.removed[(size_t) i];
+        g.setColour (empty ? cLineHi : layer == bassLayer ? noteColour (notes[(size_t) i]) : sliceColour (i, count));
         g.fillRect (r.withWidth (4));
         g.setColour (empty ? cDim : cText);
-        const auto name = layer == 1 ? view.drums[(size_t) i].name : juce::String (i + 1) + (empty ? "  Removed" : "");
+        const auto name = layer == drumLayer ? view.drums[(size_t) i].name : layer == bassLayer ? KizamiProcessor::noteName (notes[(size_t) i]) : juce::String (i + 1) + (empty ? "  Removed" : "");
         g.setFont (fontFor (name, 16.0f));
         g.drawText (name, r.withTrimmedLeft (11).withTrimmedRight (4).withHeight (juce::jmin (24, r.getHeight())), juce::Justification::centredLeft, true);
     }
@@ -808,7 +909,7 @@ void PadGrid::press (int source, int i)
 {
     release (source);
     down[source] = i;
-    proc.engine.pad (layer == 1, i, true);
+    proc.engine.pad (layer, valueOf (i), true);
     repaint();
 }
 
@@ -816,7 +917,7 @@ void PadGrid::release (int source)
 {
     const auto it = down.find (source);
     if (it == down.end()) return;
-    if (proc.engine.holdMode) proc.engine.pad (layer == 1, it->second, false);   // Click では最後まで鳴らす
+    if (proc.engine.holdMode) proc.engine.pad (layer, valueOf (juce::jlimit (0, count - 1, it->second)), false);   // Click では最後まで鳴らす
     down.erase (it);
     repaint();
 }
@@ -837,11 +938,12 @@ void PadGrid::mouseUp (const juce::MouseEvent& e) { release (e.source.getIndex()
 
 void PadGrid::keys()
 {
-    static const char* const map[] = { "1234qwerasdfzxcv", "1234567890" };
+    // ベースは、キーの音だけなら1段に1オクターブ。半音すべてならピアノと同じ並び
+    const juce::String map = layer == drumLayer ? "1234567890" : layer != bassLayer ? "1234qwerasdfzxcv" : count == 21 ? "zxcvbnmasdfghjqwertyu" : "zsxdcvgbhnjmq2w3er5t6y7u";
     if (! isVisible() || juce::ModifierKeys::getCurrentModifiers().isCommandDown()) return;
-    for (int i = 0; map[layer][i] != 0 && i < count; ++i)
+    for (int i = 0; i < map.length() && i < count; ++i)
     {
-        const bool isDown = juce::KeyPress::isKeyCurrentlyDown (juce::CharacterFunctions::toUpperCase ((juce::juce_wchar) map[layer][i]));
+        const bool isDown = juce::KeyPress::isKeyCurrentlyDown (juce::CharacterFunctions::toUpperCase (map[i]));
         const bool was = down.count (100 + i) > 0;
         if (isDown && ! was) press (100 + i, i);
         if (! isDown && was) release (100 + i);
@@ -931,7 +1033,7 @@ FilterView::FilterView (KizamiProcessor& p) : proc (p)
 void FilterView::setLayer (int l)
 {
     layer = l;
-    const juce::String pre = l == 1 ? "d_" : "";
+    const juce::String pre = KizamiProcessor::prefix[l];
     bands[0] = { proc.params.getParameter (pre + "highpass") };
     bands[1] = { proc.params.getParameter (pre + "filter") };
     level.fill (-100.0f);
@@ -986,7 +1088,7 @@ void FilterView::tick()
         work[(size_t) i] = s * window[(size_t) i];
     }
     bool redraw = false;
-    const bool idle = ! proc.preview && ! proc.hostPlaying && proc.engine.shownSlice < 0 && proc.engine.shownDrums == 0;
+    const bool idle = ! proc.preview && ! proc.hostPlaying && proc.engine.lane (0).shown < 0 && proc.engine.lane (bassLayer).shown < 0 && proc.engine.lane (sample2Layer).shown < 0 && proc.engine.shownDrums == 0;
     if (peak > 1.0e-5f && ! idle)
     {
         fft.performFrequencyOnlyForwardTransform (work.data(), true);
@@ -1263,7 +1365,7 @@ void ExportPanel::tick()
                                   : peak > 0.0f ? "Saved. Peaks softened by " + juce::String (peak, 1) + " dB"
                                               : "Saved. Peak " + juce::String (peak, 1) + " dB";
     const bool ready = proc.hasSomethingToExport();
-    if (s != S::busy && ! ready) st = "Both layers are empty or muted.";
+    if (s != S::busy && ! ready) st = "Every layer is empty or muted.";
     save.setEnabled (s != S::busy && ready);
     if (newInfo != info || st != status) { info = newInfo; status = st; repaint(); }
 }
@@ -1354,14 +1456,14 @@ void KizamiEditor::Body::paintOverChildren (juce::Graphics& g)
 }
 
 KizamiEditor::KizamiEditor (KizamiProcessor& p)
-    : AudioProcessorEditor (p), proc (p), overview (p), sliceView (p), grid (p), tabs (p), drumGrid (p), drumView (p), pads (p), filter (p), exportPanel (p)
+    : AudioProcessorEditor (p), proc (p), overview (p), sliceView (p), grid (p), tabs (p), drumGrid (p), drumView (p), bassView (p), pads (p), filter (p), exportPanel (p)
 {
     setLookAndFeel (&look);
     addAndMakeVisible (body);
     body.logo = juce::ImageCache::getFromMemory (BinaryData::icon512_png, BinaryData::icon512_pngSize);
     for (auto* c : std::initializer_list<juce::Component*> { &overview, &sliceView, &grid, &tabs, &filter, &bpm, &slicesBox, &barsBox, &stepsBox,
                                                             &open, &about, &exportButton, &play, &zoomIn, &zoomOut, &even, &snap, &shuffle, &undo, &redo, &clear, &mute, &fine, &output,
-                                                            &drumGrid, &drumView, &sampleTab, &drumTab, &soundButton, &loadButton, &linkButton,
+                                                            &drumGrid, &drumView, &bassView, &bassBox, &keyBox, &allNotes, &sampleTab, &sample2Tab, &bassTab, &drumTab, &soundButton, &loadButton, &linkButton,
                                                             &pads, &stepsTab, &padsTab, &rec, &click, &hold })
         body.addAndMakeVisible (c);
 
@@ -1380,10 +1482,10 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     setup (zoomIn, "+", "Zoom in on the selection", [this] { overview.zoomButton (0.5); });
     setup (even, "Even", "Space the cuts evenly", [this] { proc.evenSlices(); refresh(); });
     setup (snap, "Snap to attacks", "Move each cut to the strongest attack nearby", [this] { proc.snapToOnsets(); refresh(); });
-    setup (shuffle, "Shuffle", "Suggest a new pattern", [this] { if (proc.layer == 1) proc.shuffleDrums(); else proc.shuffle(); refresh(); });
+    setup (shuffle, "Shuffle", "Suggest a new pattern", [this] { if (proc.layer == drumLayer) proc.shuffleDrums(); else proc.shuffle (proc.layer); refresh(); });
     setup (undo, "Undo", "Take back the last change", [this] { proc.undoSteps(); refresh(); });
     setup (redo, "Redo", "Do it again after Undo", [this] { proc.redoSteps(); refresh(); });
-    setup (clear, "Clear", "Empty the pattern", [this] { if (proc.layer == 1) proc.clearDrums(); else proc.clearSteps(); refresh(); });
+    setup (clear, "Clear", "Empty the pattern", [this] { if (proc.layer == drumLayer) proc.clearDrums(); else proc.clearSteps (proc.layer); refresh(); });
     setup (mute, "MUTE", "Silence this layer's pattern. MIDI notes still play", nullptr);
     mute.setClickingTogglesState (true);
     mute.setColour (juce::TextButton::buttonColourId, cControl);
@@ -1393,8 +1495,14 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     play.setColour (juce::TextButton::buttonOnColourId, cAccent);
     play.setColour (juce::TextButton::textColourOnId, cDisplay);
     mute.onStateChange = [this] { grid.repaint(); drumGrid.repaint(); };
-    setup (sampleTab, "Sample", "Chop a recording", [this] { setLayer (0); });
-    setup (drumTab, "Drums", "Program a rhythm. It has its own effects", [this] { setLayer (1); });
+    setup (sampleTab, "Sample", "Chop a recording", [this] { setLayer (sampleLayer); });
+    setup (sample2Tab, "Sample2", "Chop another recording and lay it on top", [this] { setLayer (sample2Layer); });
+    setup (bassTab, "Bass", "Write a bass line. It has its own effects", [this] { setLayer (bassLayer); });
+    setup (allNotes, "All notes", "Show all twelve notes instead of the notes in the key", [this] { auto b = proc.getBass(); b.allNotes = allNotes.getToggleState(); proc.setBass (b); refresh(); });
+    allNotes.setClickingTogglesState (true);
+    allNotes.setColour (juce::TextButton::buttonOnColourId, cAccent);
+    allNotes.setColour (juce::TextButton::textColourOnId, cDisplay);
+    setup (drumTab, "Drums", "Program a rhythm. It has its own effects", [this] { setLayer (drumLayer); });
     setup (soundButton, "", "Choose a sound for the selected row", [this] { showSoundMenu(); });
     setup (loadButton, "Load sample...", "Use your own sound. You can also drop a file on a row", [this] { chooseDrumFile(); });
     soundButton.setColour (juce::TextButton::buttonColourId, cControl);
@@ -1410,7 +1518,7 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     setup (rec, "Rec", "Record what you play into the pattern. Undo removes the whole take", [this] { proc.setRecording (! proc.engine.recording); updateView(); });
     setup (click, "Click", "Play each sound to its end, from pads and MIDI", [this] { pads.releaseAll(); proc.engine.holdMode = false; updateView(); });
     setup (hold, "Hold", "Play only while the pad or MIDI key is held down", [this] { pads.releaseAll(); proc.engine.holdMode = true; updateView(); });
-    for (auto* b : { &sampleTab, &drumTab, &stepsTab, &padsTab, &click, &hold })
+    for (auto* b : { &sampleTab, &sample2Tab, &bassTab, &drumTab, &stepsTab, &padsTab, &click, &hold })
     {
         const bool view = b == &stepsTab || b == &padsTab;            // レイヤーは琥珀色、画面の種類は白で区別する
         b->setColour (juce::TextButton::buttonColourId, cControl);
@@ -1421,7 +1529,7 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     }
     drumGrid.onMenu = [this] (int row) { drumGrid.selected = row; refresh(); showSoundMenu (true); };
     grid.onMenu = [this] (int row) { showSliceMenu (row); };
-    pads.onMenu = [this] (int row) { if (proc.layer == 1) drumGrid.onMenu (row); else showSliceMenu (row); };
+    pads.onMenu = [this] (int row) { if (proc.layer == drumLayer) drumGrid.onMenu (row); else if (proc.layer != bassLayer) showSliceMenu (row); };
     rec.getProperties().set ("dot", true);
     rec.setColour (juce::TextButton::buttonColourId, cControl);
     rec.setColour (juce::TextButton::buttonOnColourId, cMute);
@@ -1437,6 +1545,24 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     fill (slicesBox, { 2, 4, 6, 8, 12, 16, 24, 32 }, "", " slices", "How many pieces to cut the selection into");
     fill (barsBox, { 1, 2, 3, 4, 6, 8 }, " bar", " bars", "Length of this layer. New bars repeat the current pattern");
     fill (stepsBox, { 4, 6, 8, 12, 16, 24, 32 }, "", " steps per bar", "Steps in one bar of this layer. In 4/4, choose 6, 12 or 24 for triplets");
+    for (int i = 0; i < numBassSounds; ++i) bassBox.addItem (bassNames[i], i + 1);
+    bassBox.setTooltip ("Choose the bass sound. With Acid, a linked note slides into the note right after it");
+    for (int i = 0; i < 12; ++i)
+        for (int minor : { 0, 1 }) keyBox.addItem (juce::MidiMessage::getMidiNoteName (i, true, false, 3) + (minor ? " minor" : " major"), i * 2 + minor + 1);
+    keyBox.setTooltip ("Key of the bass line. Changing it moves the notes with it");
+    for (auto* b : { &bassBox, &keyBox })
+    {
+        b->setWantsKeyboardFocus (false);
+        b->onChange = [this]
+        {
+            auto s = proc.getBass();
+            s.sound = bassBox.getSelectedId() - 1;
+            s.root = (keyBox.getSelectedId() - 1) / 2;
+            s.minor = (keyBox.getSelectedId() - 1) % 2 != 0;
+            proc.setBass (s);
+            refresh();
+        };
+    }
     slicesBox.onChange = [this] { proc.setNumSlices (slicesBox.getSelectedId()); refresh(); };
     barsBox.onChange   = [this] { proc.setBars (proc.layer, barsBox.getSelectedId()); refresh(); };
     stepsBox.onChange  = [this] { proc.setStepsPerBar (proc.layer, stepsBox.getSelectedId()); refresh(); };
@@ -1487,13 +1613,16 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     zoomIn.setBounds (940, 45, 26, 24);
     overview.setBounds (0, 72, W, 62);
     // 大きな切り替え: 左がレイヤー、右が Pattern / Pads
-    sampleTab.setBounds (14, 141, 180, 38);
-    drumTab.setBounds (196, 141, 180, 38);
+    { int x = 14; for (auto* b : { &sampleTab, &sample2Tab, &bassTab, &drumTab }) { b->setBounds (x, 141, 130, 38); x += 132; } }
     stepsTab.setBounds (604, 141, 180, 38);
     padsTab.setBounds (786, 141, 180, 38);
     slicesBox.setBounds (14, 187, 96, 24);
     even.setBounds (120, 187, 52, 24);
     snap.setBounds (176, 187, 112, 24);
+    bassBox.setBounds (14, 187, 96, 24);
+    keyBox.setBounds (120, 187, 112, 24);
+    allNotes.setBounds (240, 187, 84, 24);
+    bassView.setBounds (0, 217, W, 102);
     soundButton.setBounds (14, 187, 190, 24);
     loadButton.setBounds (212, 187, 112, 24);
     shuffle.setBounds (628, 187, 68, 24);
@@ -1545,24 +1674,28 @@ void KizamiEditor::setLayer (int layer)
 {
     proc.layer = layer;
     body.layer = layer;
-    const bool drums = layer == 1;
-    sampleTab.setToggleState (! drums, juce::dontSendNotification);
+    const bool drums = layer == drumLayer, bass = layer == bassLayer;
+    sampleTab.setToggleState (layer == sampleLayer, juce::dontSendNotification);
+    sample2Tab.setToggleState (layer == sample2Layer, juce::dontSendNotification);
+    bassTab.setToggleState (bass, juce::dontSendNotification);
     drumTab.setToggleState (drums, juce::dontSendNotification);
-    for (auto* c : std::initializer_list<juce::Component*> { &sliceView, &slicesBox, &even, &snap }) c->setVisible (! drums);
+    for (auto* c : std::initializer_list<juce::Component*> { &sliceView, &slicesBox, &even, &snap }) c->setVisible (! drums && ! bass);
+    for (auto* c : std::initializer_list<juce::Component*> { &bassView, &bassBox, &keyBox, &allNotes }) c->setVisible (bass);
     for (auto* c : std::initializer_list<juce::Component*> { &drumView, &soundButton, &loadButton }) c->setVisible (drums);
 
     // 下のつまみを、選んだレイヤーのエフェクトにつなぎ替える
     using APVTS = juce::AudioProcessorValueTreeState;
-    const juce::String pre = drums ? "d_" : "";
+    const juce::String pre = KizamiProcessor::prefix[layer];
     static const char* ids[] = { "pitch", "gate", "pump", "drive", "reverb" };
-    static const char* tips[2][5] = { { "Speed up or slow down, like a record", "Shorten each slice", "Duck the volume on every beat", "Compress and distort", "Add space. Turning up also lengthens the tail" },
+    static const char* tips[3][5] = { { "Speed up or slow down, like a record", "Shorten each slice", "Duck the volume on every beat", "Compress and distort", "Add space. Turning up also lengthens the tail" },
+                                      { "Move the whole bass line up or down", "Shorten each note", "Duck the volume on every beat", "Compress and distort", "Add space. Turning up also lengthens the tail" },
                                       { "Pitch of all drums", "Shorten all drums", "Duck the volume on every beat", "Compress and distort", "Add space. Turning up also lengthens the tail" } };
     for (size_t i = 0; i < knobs.size(); ++i)
     {
         auto& s = knobs[i].slider;
         knobs[i].att = nullptr;
         knobs[i].att = std::make_unique<APVTS::SliderAttachment> (proc.params, pre + ids[i], s);
-        s.setTooltip (tips[layer][i]);
+        s.setTooltip (tips[drums ? 2 : bass ? 1 : 0][i]);
         s.setDoubleClickReturnValue (true, i == 1 ? 1.0 : 0.0);
         if (i == 0)
             s.textFromValueFunction = [] (double v) { return (v > 0 ? "+" : "") + juce::String (juce::roundToInt (v)) + " st"; };
@@ -1588,7 +1721,7 @@ void KizamiEditor::setLayer (int layer)
 
 void KizamiEditor::updateView()
 {
-    const bool p = proc.padView, drums = proc.layer == 1;
+    const bool p = proc.padView, drums = proc.layer == drumLayer;
     if (! p) { pads.releaseAll(); proc.setRecording (false); }
     grid.setVisible (! p && ! drums);
     drumGrid.setVisible (! p && drums);
@@ -1687,7 +1820,7 @@ void KizamiEditor::filesDropped (const juce::StringArray& f, int, int y)
     body.repaint();
     if (f.isEmpty()) return;
     y = y * W / juce::jmax (1, getWidth());
-    if (proc.layer == 1 && y >= 132)               // ドラムの上に落としたら、その行の音にする
+    if (proc.layer == drumLayer && y >= 132)               // ドラムの上に落としたら、その行の音にする
     {
         if (drumGrid.getBounds().getY() <= y && y < drumGrid.getBottom()) drumGrid.selected = drumGrid.trackAt (y - drumGrid.getY());
         proc.loadDrum (drumGrid.selected, juce::File (f[0]));
@@ -1712,8 +1845,9 @@ void KizamiEditor::refresh()
               : juce::String (v.length, 2) + " s     Drag to select. Scroll to zoom, Shift + scroll to move.";
     body.padHint = proc.padView;
     if (proc.padView) body.gridHint = proc.engine.recording ? "Undo removes the take" : proc.engine.holdMode ? "Sounds while held" : "";
-    else body.gridHint = proc.layer == 1 ? (proc.areDrumsEmpty() ? "Click the grid to place hits, or press Shuffle." : "")
-                                    : (v.clip != nullptr && proc.isPatternEmpty() ? "Click the grid to place slices, or press Shuffle." : "");
+    else body.gridHint = ! proc.isPatternEmpty (proc.layer) ? "" : proc.layer == drumLayer ? "Click the grid to place hits, or press Shuffle."
+                       : proc.layer == bassLayer ? "Click the grid to place notes, or press Shuffle."
+                       : v.clip != nullptr ? "Click the grid to place slices, or press Shuffle." : "";
     const bool has = v.clip != nullptr;
     even.setEnabled (has); snap.setEnabled (has);
     slicesBox.setSelectedId (v.numSlices, juce::dontSendNotification);
@@ -1732,6 +1866,11 @@ void KizamiEditor::refresh()
     overview.refresh();
     sliceView.refresh();
     grid.refresh();
+    bassView.refresh();
+    const auto b = proc.getBass();
+    bassBox.setSelectedId (b.sound + 1, juce::dontSendNotification);
+    keyBox.setSelectedId (b.root * 2 + (b.minor ? 1 : 0) + 1, juce::dontSendNotification);
+    allNotes.setToggleState (b.allNotes, juce::dontSendNotification);
     body.repaint();
 }
 
@@ -1740,6 +1879,7 @@ void KizamiEditor::timerCallback()
     sliceView.tick();
     grid.tick();
     drumGrid.tick();
+    bassView.tick();
     pads.tick();
     if (proc.engine.recording && ! proc.preview && ! proc.hostPlaying) { proc.setRecording (false); refresh(); }   // 止めたら録音も終わる
     tabs.tick();
@@ -1749,7 +1889,7 @@ void KizamiEditor::timerCallback()
     if (host && pv) proc.preview = false;          // Cubase の再生を優先
     play.setToggleState (pv && ! host, juce::dontSendNotification);
     play.setButtonText (host ? "Synced" : pv ? "Stop" : proc.isStandalone() ? "Play" : "Preview");
-    const juce::String pre = proc.layer == 1 ? "d_" : "";
+    const juce::String pre = KizamiProcessor::prefix[proc.layer];
     const auto hi = FilterView::describe (false, proc.params.getParameter (pre + "highpass")->getValue());
     const auto lo = FilterView::describe (true, proc.params.getParameter (pre + "filter")->getValue());
     if (hi != body.high || lo != body.low) { body.high = hi; body.low = lo; body.repaint (0, 599, 410, 24); }

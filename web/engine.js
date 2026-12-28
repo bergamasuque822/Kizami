@@ -8,6 +8,8 @@ K.HELD = -2;                        // a step joined to the one before it (-1 is
 K.maxSlices = 32; K.numDrums = 10; K.maxSteps = 256;
 K.drumNames = ['Kick', 'Snare', 'Clap', 'Closed hat', 'Open hat', 'Tom', 'Rim', 'Shaker', 'Crash', 'Ride', 'Splash', 'China'];   // the first ten are the starting rows
 K.drumLevels = [0, -4, -5, -13, -13, -6, -9, -15, -10, -13, -11, -11];
+K.SAMPLE = 0; K.DRUM = 1; K.BASS = 2; K.SAMPLE2 = 3; K.numLayers = 4;   // the order of the inputs on the audio thread
+K.bassNames = ['Sub', 'Saw', 'Pluck', 'Acid']; K.bassNotes = 36; K.bassLowest = 24;   // three octaves up from C0
 const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
 const TAU = Math.PI * 2;
 
@@ -78,6 +80,41 @@ K.synthDrum = type => {
   const L = Float32Array.from(x, v => v * 0.8 / peak);
   return { L, R: L, rate, hat: type === 3 || type === 4 };
 };
+
+// ---- built-in bass sounds, computed while they play ----
+K.midiHz = m => 440 * Math.pow(2, (m - 69) / 12);
+K.bassVoice = (sound, midi, sr) => {
+  let freq = K.midiHz(midi), target = freq, t = 0, p1 = 0, p2 = sound === 1 ? 0.37 : 0, p3 = 0;
+  const glide = 1 - Math.exp(-1 / (0.03 * sr)), s1 = [0, 0], s2 = [0, 0];
+  const edge = (p, d) => {                     // a sawtooth with rounded corners (PolyBLEP), to keep aliasing down
+    let v = 2 * p - 1;
+    if (p < d) { const x = p / d; v -= x + x - x * x - 1; } else if (p > 1 - d) { const x = (p - 1) / d; v -= x * x + x + x + 1; }
+    return v;
+  };
+  const low = (x, hz, k, s) => {
+    const g = Math.tan(Math.PI * Math.min(hz, 0.45 * sr) / sr), a1 = 1 / (1 + g * (g + k)), a2 = g * a1, a3 = g * a2, v3 = x - s[1], v1 = a1 * s[0] + a2 * v3, v2 = s[1] + a2 * s[0] + a3 * v3;
+    s[0] = 2 * v1 - s[0]; s[1] = 2 * v2 - s[1]; return v2;
+  };
+  return {
+    slideTo(m) { target = K.midiHz(m); },
+    tick(tune) {
+      freq += (target - freq) * glide;
+      const f = freq * tune, d = f / sr; let v;
+      if (sound === 0) { v = 0.35 * Math.tanh(1.5 * Math.sin(TAU * p1) + 0.18 * Math.sin(2 * TAU * p1)); p1 += d; }
+      else if (sound === 1) {
+        p3 += d * 0.5; if (p3 >= 1) p3 -= 1;
+        const x = 0.5 * (edge(p1, d * 1.0035) + edge(p2, d * 0.9965));
+        p1 += d * 1.0035; p2 += d * 0.9965; if (p2 >= 1) p2 -= 1;
+        v = 0.47 * low(x, 260 + 3 * f + 1700 * Math.exp(-t / 0.16), 1, s1) + 0.17 * Math.sin(TAU * p3);
+      } else if (sound === 2) { const s = Math.sin(TAU * p1); v = 0.6 * Math.sin(TAU * p1 + (2.4 * Math.exp(-t / 0.07) + 0.35) * s) * (0.85 * Math.exp(-t / 0.45) + 0.15 * Math.exp(-t / 0.06)); p1 += d; }
+      else { const hz = 180 + 2 * f + 2600 * Math.exp(-t / 0.13); v = 0.34 * Math.tanh(1.6 * low(low(edge(p1, d), hz, 0.24, s1), hz * 1.6, 1.2, s2)); p1 += d; }
+      if (p1 >= 1) p1 -= 1;
+      t += 1 / sr;
+      return v;
+    },
+  };
+};
+const tuneOf = p => Math.pow(2, (p.pitch + p.fine * 0.01) / 12);
 
 // ---- slices ----
 K.evenBounds = n => Array.from({ length: n + 1 }, (_, i) => i / n);
@@ -287,6 +324,33 @@ K.renderSample = (clip, cfg, rate, N) => {
   return { L: L.slice(N), R: R.slice(N) };
 };
 
+K.renderBass = (cfg, rate, N) => {
+  const n2 = N * 2, L = new Float32Array(n2), p = cfg.fx, total = cfg.total, steps = cfg.steps, tune = tuneOf(p), up = 1 / (0.003 * rate), down = 1 / (0.012 * rate);
+  const hits = hitsOf(steps, total, N), slides = h => cfg.sound === 3 && steps[(h.i + total - 1) % total] === K.HELD;
+  const endless = hits.length > 0 && hits.every(slides);       // then nothing would ever start afresh, and the ends of the loop would not meet
+  const notes = [];
+  for (const h of hits) {
+    // a linked note runs on when another follows it at once. Acid slides into that one; the other sounds start it afresh
+    const on = h.cells > 1 && steps[(h.i + h.cells) % total] >= 0, end = h.at + (on ? Math.floor(h.cells * N / total) + 64 : Math.max(0, Math.floor((h.cells - 1 + p.gate) * N / total)));
+    const last = notes.at(-1);
+    if (last && slides(h) && last.end > h.at && !(endless && h.i % total === hits[0].i % total)) { last.turns.push([h.at, h.v]); last.end = end; continue; }
+    if (last) last.end = Math.min(last.end, h.at);
+    notes.push({ at: h.at, end, v: h.v, turns: [] });
+  }
+  for (const o of notes) {
+    const v = K.bassVoice(cfg.sound, K.bassLowest + o.v, rate); let env = 0, k = 0;
+    for (let i = o.at; i < n2; i++) {
+      if (k < o.turns.length && i === o.turns[k][0]) v.slideTo(K.bassLowest + o.turns[k++][1]);
+      env = Math.min(1, env + (i >= o.end ? -down : up));
+      if (env <= 0) break;
+      L[i] += v.tick(tune) * env;
+    }
+  }
+  const R = L.slice();
+  if (!cfg.dry) chain(L, R, p, rate, cfg.beats / N);
+  return { L: L.slice(N), R: R.slice(N) };
+};
+
 K.renderDrums = (clips, cfg, rate, N) => {
   const n2 = N * 2, L = new Float32Array(n2), R = new Float32Array(n2), p = cfg.fx;
   const decay = p.gate >= 0.999 ? 1 : Math.exp(-1 / (0.012 * Math.pow(60, p.gate) * rate)), down = 1 / (0.005 * rate);
@@ -398,38 +462,41 @@ K.mp3 = (a, kbps, rate, repeats) => {
 
 // ---- worker side ----
 if (typeof importScripts === 'function') {
-  let clip = null, clipId = 0;
+  const clips = [null, null], clipIds = [0, 0];                // Sample and Sample2
   const drums = Array(K.numDrums).fill(null), drumIds = Array(K.numDrums).fill(0), cache = {};
   let made = 0;
   const layer = (name, key, make) => { if (!cache[name] || cache[name].key !== key) cache[name] = { key, out: make(), no: ++made }; return cache[name].out; };
   onmessage = ({ data: m }) => {
-    if (m.type === 'clip') { clip = m.clip; clipId++; return; }
+    if (m.type === 'clip') { clips[m.index] = m.clip; clipIds[m.index]++; return; }
     if (m.type === 'drum') { drums[m.index] = m.clip || (m.builtIn < 0 ? null : K.synthDrum(m.builtIn)); drumIds[m.index]++; return; }
     if (m.type === 'pads') {
-      const pads = m.layer ? K.padDrums(drums, m.drums, m.fx, m.rate) : clip ? K.padSample(clip, m.bounds, m.fx, m.rate) : [];
+      const clip = clips[m.layer === K.SAMPLE2 ? 1 : 0], pads = m.layer === K.DRUM ? K.padDrums(drums, m.drums, m.fx, m.rate) : clip ? K.padSample(clip, m.bounds, m.fx, m.rate) : [];
       const tail = m.fx.reverb > 0 ? K.reverbTail(m.rate, m.fx.reverb) : null;
       postMessage({ type: 'pads', id: m.id, pads, tail }, [...pads.flatMap(p => p ? [p.L.buffer, p.R.buffer] : []), ...(tail ? tail.map(t => t.buffer) : [])]);
       return;
     }
     const { cfg, rate } = m, bar = Math.max(1, Math.round(240 / cfg.bpm * rate)), out = [];
     const part = (name, id, c, make) => { const full = { ...c, total: c.bars * c.per, beats: c.bars * 4, dry: !!m.live }, tag = m.type === 'export' ? 'x' : ''; out.push(layer(tag + name, JSON.stringify([rate, bar, id, full]), () => make(full, c.bars * bar))); };
-    if (cfg.sample && clip) part('s', clipId, cfg.sample, (c, N) => K.renderSample(clip, c, rate, N));
-    if (cfg.drum) part('d', drumIds, cfg.drum, (c, N) => K.renderDrums(drums, c, rate, N));
+    const live = cfg.layers.map((c, l) => c && (l === K.DRUM || l === K.BASS || clips[l ? 1 : 0]) ? c : null);
+    live.forEach((c, l) => {
+      const k = l === K.SAMPLE2 ? 1 : 0;
+      if (c) part(l, l === K.DRUM ? drumIds : l === K.BASS ? 0 : clipIds[k], c, l === K.DRUM ? (c, N) => K.renderDrums(drums, c, rate, N) : l === K.BASS ? (c, N) => K.renderBass(c, rate, N) : (c, N) => K.renderSample(clips[k], c, rate, N));
+    });
     if (m.live) {                              // layers go out without effects, and only when they changed
-      const parts = [['s', cfg.sample && clip, cfg.sample], ['d', cfg.drum, cfg.drum]].filter(p => p[1]).map(([name, , c]) => { const { out: o, no } = cache[name]; return m.have.includes(no) ? { name, no } : { name, no, L: o.L.slice(), R: o.R.slice() }; });
+      const parts = live.flatMap((c, l) => { if (!c) return []; const { out: o, no } = cache[l]; return [m.have.includes(no) ? { layer: l, no } : { layer: l, no, L: o.L.slice(), R: o.R.slice() }]; });
       postMessage({ type: 'loop', id: m.id, bar, parts }, parts.flatMap(p => p.L ? [p.L.buffer, p.R.buffer] : []));
       return;
     }
     const a = K.mix(out, cfg.bars * bar);
     if (m.type === 'export') {
-      delete cache.xs; delete cache.xd;
+      for (let l = 0; l < K.numLayers; l++) delete cache['x' + l];
       let file = null;
       try {
         if (m.mp3 && typeof lamejs === 'undefined') importScripts('lame.min.js');
         file = m.mp3 ? K.mp3(a, m.kbps, rate, m.repeats) : K.wav(a, m.bits, rate, m.repeats);
       } catch (e) { file = null; }
       postMessage({ type: 'export', id: m.id, file, peak: a.peak }, file ? [file] : []);
-    } else postMessage({ type: 'loop', id: m.id, bar, parts: [{ name: 's', no: ++made, L: a.L, R: a.R }] }, [a.L.buffer, a.R.buffer]);
+    } else postMessage({ type: 'loop', id: m.id, bar, parts: [{ layer: 0, no: ++made, L: a.L, R: a.R }] }, [a.L.buffer, a.R.buffer]);
   };
 }
 // ---- live effects: the audio thread loads this same file ----
@@ -438,16 +505,29 @@ if (typeof registerProcessor === 'function') registerProcessor('kizami-fx', clas
     super();
     this.layers = o.processorOptions.fx.map(p => ({ fx: K.chain(sampleRate, p, true), L: new Float32Array(128), R: new Float32Array(128), quiet: Infinity }));
     this.clock = null; this.next = null;
-    this.port.onmessage = ({ data: m }) => { if (m.fx) m.fx.forEach((p, i) => this.layers[i].fx.set(p)); if ('clock' in m) { if (!m.clock) this.clock = null; this.next = m.clock; } };
+    this.bass = []; this.tune = 1;                // bass notes played by hand
+    const heard = p => { this.tune = tuneOf(p[K.BASS]); };
+    heard(o.processorOptions.fx);
+    this.port.onmessage = ({ data: m }) => {
+      if (m.fx) { m.fx.forEach((p, i) => this.layers[i].fx.set(p)); heard(m.fx); }
+      if (m.off || m.note) for (const v of this.bass) v.left = 0;
+      if (m.note) this.bass.push({ voice: K.bassVoice(m.note.sound, K.bassLowest + m.note.pitch, sampleRate), left: m.note.time < 0 ? Infinity : Math.round(m.note.time * sampleRate), env: 0 }); if ('clock' in m) { if (!m.clock) this.clock = null; this.next = m.clock; }
+    };
   }
   process(inputs, [out]) {
     const now = currentFrame / sampleRate, l = out[0], r = out[1] || out[0];
     if (this.next && now >= this.next.at) { this.clock = this.next; this.next = null; }
     const c = this.clock;
     this.layers.forEach((y, k) => {
-      const x = inputs[k];
+      const x = inputs[k], played = k === K.BASS && this.bass.length > 0;
       if (x && x.length) { y.quiet = 0; y.L.set(x[0]); y.R.set(x[1] || x[0]); }
+      else if (played) { y.quiet = 0; y.L.fill(0); y.R.fill(0); }
       else { if ((y.quiet += 128) > 6 * sampleRate) return; y.L.fill(0); y.R.fill(0); }      // rest once the tail is over
+      if (played) {
+        const up = 1 / (0.003 * sampleRate), down = 1 / (0.012 * sampleRate);
+        for (const v of this.bass) for (let i = 0; i < 128; i++) { v.env = Math.min(1, v.env + (v.left-- > 0 ? up : -down)); if (v.env <= 0) { v.over = true; break; } const s = v.voice.tick(this.tune) * v.env; y.L[i] += s; y.R[i] += s; }
+        this.bass = this.bass.filter(v => !v.over);
+      }
       y.fx.run(y.L, y.R, 128, c ? (now - c.t0) / c.bar * 4 : 0, c ? 4 / c.bar / sampleRate : 0, !!c);
       for (let i = 0; i < l.length; i++) { l[i] += y.L[i]; if (r !== l) r[i] += y.R[i]; }
     });

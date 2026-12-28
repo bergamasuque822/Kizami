@@ -36,23 +36,42 @@ static juce::AudioProcessorValueTreeState::ParameterLayout makeLayout()
            std::make_unique<F> (pid ("d_reverb"), "Drum Reverb", R (0.0f, 1.0f), 0.0f),
            std::make_unique<F> (pid ("d_volume"), "Drum Output", R (-36.0f, 12.0f, 0.1f), -3.0f),
            std::make_unique<juce::AudioParameterBool> (pid ("d_mute"), "Drum Mute", false));
+    // Bass と Sample2。前の版のデータと番号がずれないよう、後ろに足す
+    for (const bool bassOnes : { true, false })
+    {
+        const juce::String p = bassOnes ? "b_" : "s2_", n = bassOnes ? "Bass " : "Sample2 ";
+        auto add = [&] (const char* id, const char* name, R range, float start) { l.add (std::make_unique<F> (juce::ParameterID (p + id, 1), n + name, range, start)); };
+        add ("pitch", "Pitch", R (-12.0f, 12.0f, 1.0f), 0.0f);
+        add ("fine", "Fine", R (-100.0f, 100.0f, 1.0f), 0.0f);
+        add ("gate", "Gate", R (0.05f, 1.0f), 0.85f);
+        add ("filter", "Low Pass", R (0.0f, 1.0f), 1.0f);
+        add ("highpass", "High Pass", R (0.0f, 1.0f), 0.0f);
+        add ("pump", "Pump", R (0.0f, 1.0f), 0.5f);
+        add ("drive", "Drive", R (0.0f, 1.0f), bassOnes ? 0.0f : 0.2f);
+        add ("reverb", "Reverb", R (0.0f, 1.0f), 0.0f);
+        add ("volume", "Output", R (-36.0f, 12.0f, 0.1f), bassOnes ? -3.0f : 0.0f);
+        l.add (std::make_unique<juce::AudioParameterBool> (juce::ParameterID (p + "mute", 1), n + "Mute", false));
+    }
     return l;
 }
+
+const char* const KizamiProcessor::prefix[numLayers] = { "", "d_", "b_", "s2_" };
 
 KizamiProcessor::KizamiProcessor()
     : AudioProcessor (BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)),
       params (*this, nullptr, "PARAMS", makeLayout())
 {
     formats.registerBasicFormats();
-    for (int i = 0; i < 2; ++i)
+    for (int i = 0; i < numLayers; ++i)
     {
-        auto get = [this, i] (const char* id) { return params.getRawParameterValue (juce::String (i == 1 ? "d_" : "") + id); };
+        auto get = [this, i] (const char* id) { return params.getRawParameterValue (juce::String (prefix[i]) + id); };
         raw[(size_t) i] = { get ("pitch"), get ("fine"), get ("gate"), get ("filter"), get ("highpass"),
                             get ("pump"), get ("drive"), get ("reverb"), get ("volume"), get ("mute") };
     }
-    for (int i = 0; i < numDrums; ++i) model.drums[(size_t) i] = { drumNames[i], i, synthDrum (i) };
+    for (int i = 0; i < numDrums; ++i) drums[(size_t) i] = { drumNames[i], i, synthDrum (i) };
     rebuildDrums();
-    fillEven (model);
+    for (auto& m : sources) fillEven (m);
+    engine.bass.sound = bass.sound;
 
     startTimer (100);
 }
@@ -61,7 +80,7 @@ KizamiProcessor::~KizamiProcessor()
 {
     stopTimer();
     closing = true;
-    ++jobId;
+    for (auto& id : jobId) ++id;
     pool.removeAllJobs (true, 10000);
 }
 
@@ -75,9 +94,10 @@ void KizamiProcessor::prepareToPlay (double sr, int) { engine.prepare (sr); }
 EngineParams KizamiProcessor::readParams() const
 {
     EngineParams p;
-    for (auto* l : { &p.sample, &p.drums })
+    for (int i = 0; i < numLayers; ++i)
     {
-        const auto& q = raw[l == &p.sample ? 0 : 1];
+        auto* l = &p.at (i);
+        const auto& q = raw[(size_t) i];
         l->pitch = *q.pitch;  l->fine = *q.fine;  l->gate = *q.gate;  l->lowPass = *q.low;  l->highPass = *q.high;
         l->pump = *q.pump;    l->drive = *q.drive; l->reverb = *q.reverb; l->volumeDb = *q.vol;
         l->mute = *q.mute > 0.5f;                  // MIDI で弾く音は止めない
@@ -120,6 +140,7 @@ void KizamiProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
     }
     previewWasOn = pv;
 
+    engine.keyLayer = isStandalone() ? layer.load() : (int) sampleLayer;     // 単体では、見えているレイヤーを鍵盤で弾く
     engine.process (buffer, midi, readParams(), t);
     midi.clear();
 }
@@ -127,29 +148,41 @@ void KizamiProcessor::processBlock (juce::AudioBuffer<float>& buffer, juce::Midi
 juce::AudioProcessorEditor* KizamiProcessor::createEditor() { return new KizamiEditor (*this); }
 
 //==============================================================================
-void KizamiProcessor::fillEven (View& v)
+void KizamiProcessor::fillEven (Source& v)
 {
     for (int i = 0; i <= maxSlices; ++i)
         v.bounds[(size_t) i] = juce::jmin (1.0, (double) i / v.numSlices);
 }
 
-KizamiProcessor::View KizamiProcessor::getView() const
+KizamiProcessor::View KizamiProcessor::getView (int which) const
 {
     const juce::ScopedLock sl (lock);
-    return model;
+    View v;
+    static_cast<Source&> (v) = sources[(size_t) (which < 0 ? source() : which)];
+    v.drums = drums;
+    return v;
 }
 
-void KizamiProcessor::rebuildKit()
+void KizamiProcessor::rebuildKit (int which)
 {
-    if (auto kit = Kit::create (model.clip, model.numSlices, model.bounds, model.removed))
-        engine.setKit (kit);
+    const auto& m = sources[(size_t) which];
+    if (auto kit = Kit::create (m.clip, m.numSlices, m.bounds, m.removed)) engine.setKit (kit, which);
+    else if (m.clip == nullptr)                    // 録音のないデータを開いたら、前の音が残らないように空にする
+    {
+        Clip::Ptr silent = new Clip();
+        silent->audio.setSize (2, 64);
+        silent->audio.clear();
+        std::array<bool, maxSlices> none;
+        none.fill (true);
+        engine.setKit (Kit::create (silent, m.numSlices, m.bounds, none), which);
+    }
     dirty = true;
 }
 
 void KizamiProcessor::rebuildDrums()
 {
     DrumKit::Ptr kit = new DrumKit();
-    for (size_t i = 0; i < numDrums; ++i) kit->clips[i] = model.drums[i].clip;
+    for (size_t i = 0; i < numDrums; ++i) kit->clips[i] = drums[i].clip;
     engine.setDrums (kit);
     dirty = true;
 }
@@ -177,32 +210,34 @@ void KizamiProcessor::timerCallback()
     }
 }
 
-void KizamiProcessor::openFile (const juce::File& f) { requestLoad (f, -1.0, 4.0); }
+void KizamiProcessor::openFile (const juce::File& f) { requestLoad (source(), f, -1.0, 4.0); }
 
 void KizamiProcessor::setSelection (double start, double length)
 {
-    juce::File f;
-    { const juce::ScopedLock sl (lock); f = model.file; }
+    const int which = source();
+    const auto f = getView (which).file;
     if (f.existsAsFile())
-        requestLoad (f, juce::jmax (0.0, start), juce::jlimit (minLength, maxLength, length));
+        requestLoad (which, f, juce::jmax (0.0, start), juce::jlimit (minLength, maxLength, length));
 }
 
-void KizamiProcessor::requestLoad (const juce::File& f, double start, double length)
+void KizamiProcessor::requestLoad (int which, const juce::File& f, double start, double length)
 {
-    Job job { f, start, length, ++jobId };
-    { const juce::ScopedLock sl (lock); model.loading = true; model.error.clear(); }
+    Job job { which, f, start, length, ++jobId[(size_t) which] };
+    { const juce::ScopedLock sl (lock); auto& m = sources[(size_t) which]; m.loading = true; m.error.clear(); }
     dirty = true;
     pool.addJob ([this, job] { runJob (job); });
 }
 
 void KizamiProcessor::runJob (const Job& job)
 {
-    if (job.id != jobId) return;                   // もっと新しい要求がある
+    auto& latest = jobId[(size_t) job.source];
+    if (job.id != latest) return;                  // もっと新しい要求がある
 
     auto finish = [&] (juce::String error, Clip::Ptr clip, double start, double length)
     {
         const juce::ScopedLock sl (lock);
-        if (job.id != jobId) return;
+        if (job.id != latest) return;
+        auto& model = sources[(size_t) job.source];
         model.loading = false;
         model.error = error;
         if (clip != nullptr)
@@ -211,10 +246,10 @@ void KizamiProcessor::runJob (const Job& job)
             model.start = start;
             model.length = length;
             model.clip = clip;
-    ++model.clipId;
+            ++model.clipId;
             fillEven (model);
             model.removed.fill (false);
-            rebuildKit();
+            rebuildKit (job.source);
         }
         dirty = true;
     };
@@ -245,33 +280,39 @@ void KizamiProcessor::setNumSlices (int n)
     if (n == getView().numSlices) return;
     pushUndo();
     const juce::ScopedLock sl (lock);
+    const int which = source();
+    auto& model = sources[(size_t) which];
     const int old = model.numSlices;
     model.numSlices = n;
     fillEven (model);
     model.removed.fill (false);
     // 8→16 などでは同じ場所の音が鳴るように番号を読み替える
-    for (auto& s : engine.steps)
+    for (auto& s : engine.samplers[(size_t) which].steps)
         if (s.load() >= 0) s = juce::jlimit (0, n - 1, s.load() * n / old);
-    rebuildKit();
+    rebuildKit (which);
 }
 
 void KizamiProcessor::setBound (int i, double f)
 {
     const juce::ScopedLock sl (lock);
+    const int which = source();
+    auto& model = sources[(size_t) which];
     if (i <= 0 || i >= model.numSlices) return;
     const double gap = 0.005;
     const double lo = model.bounds[(size_t) i - 1] + gap, hi = model.bounds[(size_t) i + 1] - gap;
     if (hi <= lo) return;
     model.bounds[(size_t) i] = juce::jlimit (lo, hi, f);
-    rebuildKit();
+    rebuildKit (which);
 }
 
 void KizamiProcessor::evenSlices()
 {
     pushUndo();
     const juce::ScopedLock sl (lock);
+    const int which = source();
+    auto& model = sources[(size_t) which];
     fillEven (model);
-    rebuildKit();
+    rebuildKit (which);
 }
 
 void KizamiProcessor::snapToOnsets()
@@ -281,6 +322,8 @@ void KizamiProcessor::snapToOnsets()
     pushUndo();
     const auto onsets = findOnsets (*v.clip);
     const juce::ScopedLock sl (lock);
+    const int which = source();
+    auto& model = sources[(size_t) which];
     fillEven (model);
     const double reach = 0.45 / model.numSlices;
     for (int i = 1; i < model.numSlices; ++i)
@@ -295,7 +338,7 @@ void KizamiProcessor::snapToOnsets()
         }
         model.bounds[(size_t) i] = best;
     }
-    rebuildKit();
+    rebuildKit (which);
 }
 
 //==============================================================================
@@ -304,42 +347,54 @@ static juce::uint8 drumValue (int v) { return v == held ? 2 : v > 0 ? 1 : 0; }
 KizamiProcessor::Pattern KizamiProcessor::getPattern() const
 {
     Pattern p;
-    p.bars = engine.bars;
-    p.drumBars = engine.drumBars;
-    p.perBar = engine.stepsPerBar;
-    p.drumPerBar = engine.drumStepsPerBar;
-    for (int i = 0; i < p.bars * p.perBar; ++i) p.steps.push_back (engine.steps[(size_t) i]);
+    for (int l = 0; l < numLayers; ++l)
+    {
+        p.bars[(size_t) l] = getBars (l);
+        p.perBar[(size_t) l] = getStepsPerBar (l);
+        if (l == drumLayer) continue;
+        auto& v = p.lane (l);
+        v.resize ((size_t) (p.bars[(size_t) l] * p.perBar[(size_t) l]));
+        for (size_t i = 0; i < v.size(); ++i) v[i] = engine.lane (l).steps[i];
+    }
     for (size_t d = 0; d < numDrums; ++d)
-        for (int i = 0; i < p.drumBars * p.drumPerBar; ++i) p.drums[d].push_back (engine.drumSteps[d][(size_t) i] == 0 ? rest : engine.drumSteps[d][(size_t) i] == 2 ? held : 1);
+        for (int i = 0; i < p.bars[drumLayer] * p.perBar[drumLayer]; ++i) p.drums[d].push_back (engine.drumSteps[d][(size_t) i] == 0 ? rest : engine.drumSteps[d][(size_t) i] == 2 ? held : 1);
     return p;
+}
+
+static void copyPattern (Engine& e, KizamiProcessor::Pattern p)
+{
+    for (int l = 0; l < numLayers; ++l)
+    {
+        if (l == drumLayer) continue;
+        const auto& v = p.lane (l);
+        for (size_t i = 0; i < maxSteps; ++i) e.lane (l).steps[i] = i < v.size() ? v[i] : (int) rest;
+        e.lane (l).bars = p.bars[(size_t) l];
+        e.lane (l).perBar = p.perBar[(size_t) l];
+    }
+    for (size_t d = 0; d < numDrums; ++d)
+        for (size_t i = 0; i < maxSteps; ++i) e.drumSteps[d][i] = i < p.drums[d].size() ? drumValue (p.drums[d][i]) : (juce::uint8) 0;
+    e.drumBars = p.bars[drumLayer];
+    e.drumStepsPerBar = p.perBar[drumLayer];
 }
 
 void KizamiProcessor::applyPattern (const Pattern& p)
 {
-    for (int i = 0; i < maxSteps; ++i)
-    {
-        engine.steps[(size_t) i] = i < (int) p.steps.size() ? p.steps[(size_t) i] : -1;
-        for (size_t d = 0; d < numDrums; ++d)
-            engine.drumSteps[d][(size_t) i] = i < (int) p.drums[d].size() ? drumValue (p.drums[d][(size_t) i]) : (juce::uint8) 0;
-    }
-    engine.bars = p.bars;
-    engine.drumBars = p.drumBars;
-    engine.stepsPerBar = p.perBar;
-    engine.drumStepsPerBar = p.drumPerBar;
+    copyPattern (engine, p);
     dirty = true;
 }
 
-bool KizamiProcessor::isPatternEmpty() const
+bool KizamiProcessor::isPatternEmpty (int l) const
 {
-    for (int i = 0; i < juce::jmin (maxSteps, engine.bars * engine.stepsPerBar); ++i)
-        if (engine.steps[(size_t) i] >= 0) return false;
+    if (l == drumLayer) return areDrumsEmpty();
+    for (int i = 0; i < juce::jmin (maxSteps, getBars (l) * getStepsPerBar (l)); ++i)
+        if (engine.lane (l).steps[(size_t) i] >= 0) return false;
     return true;
 }
 
 bool KizamiProcessor::Snapshot::operator== (const Snapshot& o) const
 {
     for (size_t i = 0; i < drums.size(); ++i) if (drums[i].clip != o.drums[i].clip) return false;
-    return pattern == o.pattern && numSlices == o.numSlices && bounds == o.bounds && removed == o.removed && clipId == o.clipId;
+    return pattern == o.pattern && cuts == o.cuts && bass == o.bass;
 }
 
 KizamiProcessor::Snapshot KizamiProcessor::takeSnapshot() const
@@ -348,29 +403,32 @@ KizamiProcessor::Snapshot KizamiProcessor::takeSnapshot() const
     s.pattern = getPattern();
     for (size_t i = 0; i < numDrums; ++i) { s.levels[i] = engine.drumLevelDb[i]; s.tunes[i] = engine.drumTune[i]; }
     const juce::ScopedLock sl (lock);
-    s.numSlices = model.numSlices;
-    s.bounds = model.bounds;
-    s.removed = model.removed;
-    s.clipId = model.clipId;
-    s.drums = model.drums;
+    for (size_t i = 0; i < 2; ++i) s.cuts[i] = { sources[i].numSlices, sources[i].clipId, sources[i].bounds, sources[i].removed };
+    s.bass = bass;
+    s.drums = drums;
     return s;
 }
 
 void KizamiProcessor::restore (const Snapshot& s)
 {
     const juce::ScopedLock sl (lock);
-    const bool sameClip = s.clipId == model.clipId;    // 選ぶ範囲を変えたあとなら、切る位置は今の録音に合わせる
-    if (sameClip || s.numSlices != model.numSlices)
+    for (size_t k = 0; k < 2; ++k)
     {
-        model.numSlices = s.numSlices;
-        if (sameClip) { model.bounds = s.bounds; model.removed = s.removed; }
-        else          { fillEven (model); model.removed.fill (false); }
-        rebuildKit();
+        auto& m = sources[k];
+        const auto& c = s.cuts[k];
+        const bool sameClip = c.clipId == m.clipId;    // 選ぶ範囲を変えたあとなら、切る位置は今の録音に合わせる
+        if (! sameClip && c.numSlices == m.numSlices) continue;
+        m.numSlices = c.numSlices;
+        if (sameClip) { m.bounds = c.bounds; m.removed = c.removed; }
+        else          { fillEven (m); m.removed.fill (false); }
+        rebuildKit ((int) k);
     }
+    bass = s.bass;
+    engine.bass.sound = bass.sound;
     for (size_t i = 0; i < numDrums; ++i)
-        if (s.drums[i].clip != model.drums[i].clip)
+        if (s.drums[i].clip != drums[i].clip)
         {
-            model.drums[i] = s.drums[i];
+            drums[i] = s.drums[i];
             engine.drumLevelDb[i] = s.levels[i];
             engine.drumTune[i] = s.tunes[i];
         }
@@ -416,8 +474,8 @@ void KizamiProcessor::setBars (int l, int n)
         v.resize ((size_t) (n * getStepsPerBar (l)));
         for (size_t i = 0; i < v.size(); ++i) v[i] = old[i % old.size()];
     };
-    if (l == 1) { p.drumBars = n; for (auto& d : p.drums) repeat (d); }
-    else        { p.bars = n; repeat (p.steps); }
+    p.bars[(size_t) l] = n;
+    if (l == drumLayer) for (auto& d : p.drums) repeat (d); else repeat (p.lane (l));
     applyPattern (p);
 }
 
@@ -450,8 +508,8 @@ void KizamiProcessor::setStepsPerBar (int l, int n)
             for (int k = a + 1; k < b && v[(size_t) k] == rest; ++k) v[(size_t) k] = held;
         }
     };
-    if (l == 1) { p.drumPerBar = n; for (auto& d : p.drums) remap (d); }
-    else        { p.perBar = n; remap (p.steps); }
+    p.perBar[(size_t) l] = n;
+    if (l == drumLayer) for (auto& d : p.drums) remap (d); else remap (p.lane (l));
     applyPattern (p);
 }
 
@@ -471,7 +529,7 @@ KizamiProcessor::Cell KizamiProcessor::cellAt (Pattern& p, int l, int row, int s
     auto& v = p.lane (l, row);
     if (! juce::isPositiveAndBelow (step, (int) v.size())) return Cell::empty;
     const int h = headOf (v, step);
-    if (h < 0 || (l == 0 && v[(size_t) h] != row)) return Cell::empty;
+    if (h < 0 || (l != drumLayer && v[(size_t) h] != row)) return Cell::empty;
     return h == step ? Cell::start : Cell::held;
 }
 
@@ -514,33 +572,88 @@ void KizamiProcessor::drawLong (Pattern& p, int l, int row, int from, int to)
     for (int k = from + 1; k <= to; ++k) v[(size_t) k] = held;
 }
 
-void KizamiProcessor::setStep (int step, int slice)
+void KizamiProcessor::setStep (int step, int slice, int l)
 {
-    if (juce::isPositiveAndBelow (step, maxSteps)) engine.steps[(size_t) step] = slice;
+    if (juce::isPositiveAndBelow (step, maxSteps)) engine.lane (l).steps[(size_t) step] = slice;
     dirty = true;
 }
 
-void KizamiProcessor::clearSteps()
+void KizamiProcessor::clearSteps (int l)
 {
     pushUndo();
-    for (auto& s : engine.steps) s = -1;
+    for (auto& s : engine.lane (l).steps) s = -1;
     dirty = true;
 }
 
-void KizamiProcessor::shuffle()
+void KizamiProcessor::shuffle (int l)
 {
-    // 型も繰り返しも使わない。マスごとに独立に、鳴らすかどうかとどの切れ端かを決める
+    // 型も繰り返しも使わない。マスごとに独立に、鳴らすかどうかとどの切れ端 (音) かを決める
     pushUndo();
     auto p = getPattern();
-    const int n = getView().numSlices;
+    auto& v = p.lane (l);
+    const auto notes = bassRows (false);
+    const int n = l == bassLayer ? (int) notes.size() : getView (l == sample2Layer ? 1 : 0).numSlices;
     do
     {
         const float density = 0.15f + 0.8f * random.nextFloat();     // 詰まり具合も毎回ランダム
-        for (auto& s : p.steps) s = random.nextFloat() < density ? random.nextInt (n) : rest;
+        for (auto& s : v) s = random.nextFloat() < density ? random.nextInt (n) : rest;
     }
-    while (std::all_of (p.steps.begin(), p.steps.end(), [] (int s) { return s < 0; }));
+    while (std::all_of (v.begin(), v.end(), [] (int s) { return s < 0; }));
+    if (l == bassLayer) for (auto& s : v) if (s >= 0) s = notes[(size_t) s];
     applyPattern (p);
 }
+
+//==============================================================================
+static const int majorScale[] = { 0, 2, 4, 5, 7, 9, 11 }, minorScale[] = { 0, 2, 3, 5, 7, 8, 10 };
+
+bool KizamiProcessor::inKey (const BassSettings& b, int note)
+{
+    const auto* scale = b.minor ? minorScale : majorScale;
+    return std::find (scale, scale + 7, ((note - b.root) % 12 + 12) % 12) != scale + 7;
+}
+
+int KizamiProcessor::moveToKey (int note, const BassSettings& from, const BassSettings& to)
+{
+    const int rel = note - from.root + 24, pc = rel % 12, octave = rel / 12 - 2;
+    const auto *a = from.minor ? minorScale : majorScale, *b = to.minor ? minorScale : majorScale;
+    int degree = 6;
+    while (a[degree] > pc) --degree;               // キーにない音は、すぐ下の度数からのずれを保つ
+    int shift = to.root - from.root;               // 近いほうへ動かす
+    if (shift > 6) shift -= 12;
+    if (shift < -5) shift += 12;
+    int n = from.root + shift + octave * 12 + b[degree] + pc - a[degree];
+    while (n < 0) n += 12;
+    while (n >= bassNotes) n -= 12;
+    return n;
+}
+
+void KizamiProcessor::setBass (BassSettings b)
+{
+    const auto old = getBass();
+    if (b == old) return;
+    pushUndo();
+    if (! b.allNotes && (b.root != old.root || b.minor != old.minor))
+        for (auto& s : engine.bass.steps) if (s.load() >= 0) s = moveToKey (s.load(), old, b);
+    const juce::ScopedLock sl (lock);
+    bass = b;
+    engine.bass.sound = b.sound;
+    dirty = true;
+}
+
+std::vector<int> KizamiProcessor::bassRows (bool withUsed) const
+{
+    const auto b = getBass();
+    std::array<bool, bassNotes> show {};
+    for (int i = 0; i < bassNotes; ++i) show[(size_t) i] = b.allNotes || inKey (b, i);
+    if (withUsed)                                  // キーから外れた音も、使っていれば隠さない
+        for (int i = 0; i < juce::jmin (maxSteps, engine.bass.bars * engine.bass.perBar); ++i)
+            if (const int s = engine.bass.steps[(size_t) i]; juce::isPositiveAndBelow (s, bassNotes)) show[(size_t) s] = true;
+    std::vector<int> rows;
+    for (int i = 0; i < bassNotes; ++i) if (show[(size_t) i]) rows.push_back (i);
+    return rows;
+}
+
+juce::String KizamiProcessor::noteName (int note) { return juce::MidiMessage::getMidiNoteName (bassLowest + note, true, true, 3); }
 
 //==============================================================================
 void KizamiProcessor::setDrumStep (int track, int step, bool on)
@@ -583,7 +696,7 @@ void KizamiProcessor::setDrum (int track, View::Drum d)
 {
     if (! juce::isPositiveAndBelow (track, numDrums) || d.clip == nullptr) return;
     const juce::ScopedLock sl (lock);
-    model.drums[(size_t) track] = std::move (d);
+    drums[(size_t) track] = std::move (d);
     rebuildDrums();
 }
 
@@ -592,7 +705,7 @@ void KizamiProcessor::removeDrum (int track)
     if (! juce::isPositiveAndBelow (track, numDrums) || getView().drums[(size_t) track].clip == nullptr) return;
     pushUndo();
     const juce::ScopedLock sl (lock);
-    model.drums[(size_t) track] = { "Empty", -2, {} };
+    drums[(size_t) track] = { "Empty", -2, {} };
     rebuildDrums();
 }
 
@@ -601,8 +714,9 @@ void KizamiProcessor::setSliceRemoved (int slice, bool gone)
     if (! juce::isPositiveAndBelow (slice, getView().numSlices)) return;
     pushUndo();
     const juce::ScopedLock sl (lock);
-    model.removed[(size_t) slice] = gone;
-    rebuildKit();
+    const int which = source();
+    sources[(size_t) which].removed[(size_t) slice] = gone;
+    rebuildKit (which);
 }
 
 void KizamiProcessor::setDrumBuiltIn (int track, int type)
@@ -670,7 +784,7 @@ void KizamiProcessor::loadDrum (int track, const juce::File& f)
             }
         }
         const juce::ScopedLock sl (lock);
-        model.error = c == nullptr ? "Can't open this file. Use WAV, AIFF, FLAC, MP3 or OGG." : "";
+        sources[0].error = c == nullptr ? "Can't open this file. Use WAV, AIFF, FLAC, MP3 or OGG." : "";
         dirty = true;
         if (c == nullptr) return;
         engine.drumLevelDb[(size_t) track] = -4.0f;
@@ -682,13 +796,19 @@ void KizamiProcessor::loadDrum (int track, const juce::File& f)
 KizamiProcessor::ExportInfo KizamiProcessor::getExportInfo() const
 {
     const double bpm = isStandalone() ? ownBpm.load() : shownBpm.load();
-    // 両方がちょうど一巡する長さ。鳴らないレイヤーは数えない
+    // 全部のレイヤーがちょうど一巡する長さ。鳴らないレイヤーは数えない
     const auto p = readParams();
-    const bool s = ! p.sample.mute && ! isPatternEmpty() && getView().clip != nullptr;
-    const bool d = ! p.drums.mute && ! areDrumsEmpty();
-    const int a = engine.bars, b = engine.drumBars;
-    const int bars = s && d ? std::lcm (a, b) : d ? b : a;
+    int bars = 0;
+    for (int l = 0; l < numLayers; ++l)
+        if (sounds (l, p)) bars = bars == 0 ? getBars (l) : std::lcm (bars, getBars (l));
+    if (bars == 0) bars = engine.bars;
     return { bars, bpm, bars * shownBarLength * 60.0 / bpm };
+}
+
+bool KizamiProcessor::sounds (int l, const EngineParams& p) const
+{
+    if (p.at (l).mute || isPatternEmpty (l)) return false;
+    return l == drumLayer || l == bassLayer || getView (l == sample2Layer ? 1 : 0).clip != nullptr;
 }
 
 static bool writeMp3 (const juce::File& file, const juce::AudioBuffer<float>& audio, int kbps, int rate, int repeats)
@@ -775,7 +895,8 @@ static bool writeWav (const juce::File& file, const juce::AudioBuffer<float>& au
 bool KizamiProcessor::hasSomethingToExport() const
 {
     const auto p = readParams();
-    return (! p.sample.mute && ! isPatternEmpty() && getView().clip != nullptr) || (! p.drums.mute && ! areDrumsEmpty());
+    for (int l = 0; l < numLayers; ++l) if (sounds (l, p)) return true;
+    return false;
 }
 
 void KizamiProcessor::exportAudio (const juce::File& file, ExportFormat format)
@@ -784,12 +905,12 @@ void KizamiProcessor::exportAudio (const juce::File& file, ExportFormat format)
     if (exportState == ExportState::busy) return;
 
     // 今の設定を写し取る。以後に画面を触っても、書き出す音は変わらない
-    Kit::Ptr kit;
-    DrumKit::Ptr drums = new DrumKit();
+    Kit::Ptr kits[2];
+    DrumKit::Ptr drumKit = new DrumKit();
     {
         const juce::ScopedLock sl (lock);
-        kit = Kit::create (model.clip, model.numSlices, model.bounds, model.removed);
-        for (size_t i = 0; i < numDrums; ++i) drums->clips[i] = model.drums[i].clip;
+        for (size_t i = 0; i < 2; ++i) kits[i] = Kit::create (sources[i].clip, sources[i].numSlices, sources[i].bounds, sources[i].removed);
+        for (size_t i = 0; i < numDrums; ++i) drumKit->clips[i] = drums[i].clip;
     }
     if (! hasSomethingToExport()) { exportState = ExportState::failed; return; }
     const auto p = readParams();                   // MUTE したレイヤーは書き出さない
@@ -798,23 +919,20 @@ void KizamiProcessor::exportAudio (const juce::File& file, ExportFormat format)
     const auto pattern = getPattern();
     const auto info = getExportInfo();
     const double barLength = shownBarLength;
+    const int bassSound = engine.bass.sound;
     exportState = ExportState::busy;
 
-    pool.addJob ([this, kit, drums, levels, tunes, p, pattern, info, barLength, file, format, rate]
+    pool.addJob ([this, a = kits[0], b = kits[1], drumKit, bassSound, levels, tunes, p, pattern, info, barLength, file, format, rate]
     {
         juce::ScopedNoDenormals noDenormals;
         auto e = std::make_unique<Engine>();
         e->prepare (rate);
-        for (size_t i = 0; i < pattern.steps.size(); ++i) e->steps[i] = pattern.steps[i];
-        for (size_t d = 0; d < numDrums; ++d)
-            for (size_t i = 0; i < pattern.drums[d].size(); ++i) e->drumSteps[d][i] = drumValue (pattern.drums[d][i]);
+        copyPattern (*e, pattern);
         for (size_t d = 0; d < numDrums; ++d) { e->drumLevelDb[d] = levels[d]; e->drumTune[d] = tunes[d]; }
-        e->setDrums (drums);
-        e->bars = pattern.bars;
-        e->drumBars = pattern.drumBars;
-        e->stepsPerBar = pattern.perBar;
-        e->drumStepsPerBar = pattern.drumPerBar;
-        if (kit != nullptr) e->setKit (kit);
+        e->setDrums (drumKit);
+        e->bass.sound = bassSound;
+        if (a != nullptr) e->setKit (a, 0);
+        if (b != nullptr) e->setKit (b, 1);
 
         const double beats = info.bars * barLength;
         const int total = juce::jmax (1, (int) std::llround (info.seconds * rate));
@@ -846,7 +964,8 @@ void KizamiProcessor::exportAudio (const juce::File& file, ExportFormat format)
 }
 
 //==============================================================================
-// 保存形式: "KZM1" + XMLの長さ + XML + 選んだ範囲の音 (FLAC/WAV)
+// 保存形式: "KZM1" + XMLの長さ + XML + Sample の音 (FLAC/WAV) + Sample2 の音
+// Sample の属性は前の版と同じ場所に置く。Sample2 は SAMPLE2 という要素に入れる
 static juce::MemoryBlock encodeClip (const Clip& clip)
 {
     juce::MemoryBlock block;
@@ -877,24 +996,72 @@ static Clip::Ptr decodeClip (juce::AudioFormatManager& formats, const void* data
     return clip;
 }
 
+static juce::String joinSteps (const std::vector<int>& v)
+{
+    juce::StringArray a;
+    for (int s : v) a.add (juce::String (s));
+    return a.joinIntoString (" ");
+}
+
+static std::vector<int> readSteps (const juce::String& text, int size, int highest)
+{
+    std::vector<int> v ((size_t) size, (int) rest);
+    const auto a = juce::StringArray::fromTokens (text, " ", {});
+    for (int i = 0; i < size && i < a.size(); ++i) v[(size_t) i] = juce::jlimit ((int) held, highest, a[i].getIntValue());
+    return v;
+}
+
+static void writeSource (juce::XmlElement& xml, const KizamiProcessor::Source& m)
+{
+    juce::StringArray b;
+    for (int i = 0; i <= m.numSlices; ++i) b.add (juce::String (m.bounds[(size_t) i], 8));
+    xml.setAttribute ("bounds", b.joinIntoString (" "));
+    xml.setAttribute ("slices", m.numSlices);
+    juce::String gone;
+    for (int i = 0; i < m.numSlices; ++i) gone << (m.removed[(size_t) i] ? "1" : "0");
+    xml.setAttribute ("removed", gone);
+    xml.setAttribute ("file", m.file.getFullPathName());
+    xml.setAttribute ("start", m.start);
+    xml.setAttribute ("length", m.length);
+}
+
+static void readSource (const juce::XmlElement& xml, KizamiProcessor::Source& m)
+{
+    m.loading = false;
+    m.error.clear();
+    m.numSlices = juce::jlimit (2, maxSlices, xml.getIntAttribute ("slices", 8));
+    for (int i = 0; i <= maxSlices; ++i) m.bounds[(size_t) i] = juce::jmin (1.0, (double) i / m.numSlices);
+    const auto gone = xml.getStringAttribute ("removed");
+    for (int i = 0; i < maxSlices; ++i) m.removed[(size_t) i] = i < gone.length() && gone[i] == '1';
+    const auto b = juce::StringArray::fromTokens (xml.getStringAttribute ("bounds"), " ", {});
+    if (b.size() == m.numSlices + 1)
+    {
+        double prev = 0;
+        for (int i = 0; i < b.size(); ++i)
+            prev = m.bounds[(size_t) i] = juce::jlimit (prev, 1.0, b[i].getDoubleValue());
+    }
+    const auto path = xml.getStringAttribute ("file");
+    m.file = juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
+    m.start = xml.getDoubleAttribute ("start");
+    m.length = xml.getDoubleAttribute ("length");
+}
+
 void KizamiProcessor::getStateInformation (juce::MemoryBlock& dest)
 {
     juce::XmlElement xml ("KIZAMI");
     if (auto p = params.copyState().createXml()) xml.addChildElement (p.release());
-    juce::StringArray st;
     const auto pattern = getPattern();
-    for (auto s : pattern.steps) st.add (juce::String (s));
     xml.setAttribute ("bpm", ownBpm.load());
     xml.setAttribute ("exportBits", exportBits.load());
     xml.setAttribute ("exportRate", exportRate.load());
     xml.setAttribute ("exportMp3", exportMp3.load());
     xml.setAttribute ("exportKbps", exportKbps.load());
     xml.setAttribute ("exportRepeats", exportRepeats.load());
-    xml.setAttribute ("bars", pattern.bars);
-    xml.setAttribute ("drumBars", pattern.drumBars);
-    xml.setAttribute ("perBar", pattern.perBar);
-    xml.setAttribute ("drumPerBar", pattern.drumPerBar);
-    xml.setAttribute ("steps", st.joinIntoString (" "));
+    xml.setAttribute ("bars", pattern.bars[sampleLayer]);
+    xml.setAttribute ("drumBars", pattern.bars[drumLayer]);
+    xml.setAttribute ("perBar", pattern.perBar[sampleLayer]);
+    xml.setAttribute ("drumPerBar", pattern.perBar[drumLayer]);
+    xml.setAttribute ("steps", joinSteps (pattern.steps));
 
     const juce::ScopedLock sl (lock);
     for (size_t i = 0; i < numDrums; ++i)
@@ -905,28 +1072,36 @@ void KizamiProcessor::getStateInformation (juce::MemoryBlock& dest)
         d->setAttribute ("steps", on);
         d->setAttribute ("level", engine.drumLevelDb[i].load());
         d->setAttribute ("tune", engine.drumTune[i].load());
-        d->setAttribute ("name", model.drums[i].name);
-        d->setAttribute ("sound", model.drums[i].builtIn);
-        if (model.drums[i].builtIn < 0 && model.drums[i].clip != nullptr)
-            d->setAttribute ("audio", encodeClip (*model.drums[i].clip).toBase64Encoding());
+        d->setAttribute ("name", drums[i].name);
+        d->setAttribute ("sound", drums[i].builtIn);
+        if (drums[i].builtIn < 0 && drums[i].clip != nullptr)
+            d->setAttribute ("audio", encodeClip (*drums[i].clip).toBase64Encoding());
     }
-    juce::StringArray b;
-    for (int i = 0; i <= model.numSlices; ++i) b.add (juce::String (model.bounds[(size_t) i], 8));
-    xml.setAttribute ("bounds", b.joinIntoString (" "));
-    xml.setAttribute ("slices", model.numSlices);
-    juce::String gone;
-    for (int i = 0; i < model.numSlices; ++i) gone << (model.removed[(size_t) i] ? "1" : "0");
-    xml.setAttribute ("removed", gone);
-    xml.setAttribute ("file", model.file.getFullPathName());
-    xml.setAttribute ("start", model.start);
-    xml.setAttribute ("length", model.length);
+    auto* b = xml.createNewChildElement ("BASS");
+    b->setAttribute ("bars", pattern.bars[bassLayer]);
+    b->setAttribute ("perBar", pattern.perBar[bassLayer]);
+    b->setAttribute ("steps", joinSteps (pattern.bass));
+    b->setAttribute ("sound", bass.sound);
+    b->setAttribute ("root", bass.root);
+    b->setAttribute ("minor", bass.minor);
+    b->setAttribute ("allNotes", bass.allNotes);
+    writeSource (xml, sources[0]);
+    auto* s2 = xml.createNewChildElement ("SAMPLE2");
+    s2->setAttribute ("bars", pattern.bars[sample2Layer]);
+    s2->setAttribute ("perBar", pattern.perBar[sample2Layer]);
+    s2->setAttribute ("steps", joinSteps (pattern.steps2));
+    writeSource (*s2, sources[1]);
 
-    if (model.clip == nullptr) encoded.reset();
-    else if (encodedFor != model.clip)
+    for (size_t i = 0; i < 2; ++i)
     {
-        encoded = encodeClip (*model.clip);
-        encodedFor = model.clip;
+        if (sources[i].clip == nullptr) { encoded[i].reset(); encodedFor[i] = nullptr; }
+        else if (encodedFor[i] != sources[i].clip)
+        {
+            encoded[i] = encodeClip (*sources[i].clip);
+            encodedFor[i] = sources[i].clip;
+        }
     }
+    xml.setAttribute ("audioBytes", (int) encoded[0].getSize());
 
     const auto text = xml.toString (juce::XmlElement::TextFormat().singleLine());
     dest.reset();
@@ -934,7 +1109,7 @@ void KizamiProcessor::getStateInformation (juce::MemoryBlock& dest)
     out.write ("KZM1", 4);
     out.writeInt ((int) text.getNumBytesAsUTF8());
     out.write (text.toRawUTF8(), text.getNumBytesAsUTF8());
-    out.write (encoded.getData(), encoded.getSize());
+    for (auto& e : encoded) out.write (e.getData(), e.getSize());
 }
 
 void KizamiProcessor::setStateInformation (const void* data, int size)
@@ -946,14 +1121,14 @@ void KizamiProcessor::setStateInformation (const void* data, int size)
     if (len <= 0 || len > in.getNumBytesRemaining()) return;
     auto xml = juce::parseXML (juce::String::fromUTF8 (static_cast<const char*> (data) + 8, len));
     if (xml == nullptr || ! xml->hasTagName ("KIZAMI")) return;
-    in.setPosition (8 + len);
 
-    Clip::Ptr clip;
-    if (in.getNumBytesRemaining() > 0)
-    {
-        const char* rest = static_cast<const char*> (data) + 8 + len;
-        clip = decodeClip (formats, rest, (size_t) in.getNumBytesRemaining(), maxLength + 1);
-    }
+    // 0.11 までのデータでは、残り全部が Sample の音
+    const char* audio = static_cast<const char*> (data) + 8 + len;
+    const int remaining = size - 8 - len;
+    const int first = juce::jlimit (0, remaining, xml->getIntAttribute ("audioBytes", remaining));
+    Clip::Ptr clips[2];
+    if (first > 0)             clips[0] = decodeClip (formats, audio, (size_t) first, maxLength + 1);
+    if (remaining - first > 0) clips[1] = decodeClip (formats, audio + first, (size_t) (remaining - first), maxLength + 1);
 
     if (auto* p = xml->getChildByName (params.state.getType()))
     {
@@ -962,6 +1137,11 @@ void KizamiProcessor::setStateInformation (const void* data, int size)
         if (auto* old = p->getChildByAttribute ("id", "seq"))
             if (p->getChildByAttribute ("id", "mute") == nullptr)
                 params.getParameter ("mute")->setValueNotifyingHost (old->getDoubleAttribute ("value", 1.0) < 0.5 ? 1.0f : 0.0f);
+        // 前の版のデータにないつまみは、初めの値に戻す
+        for (auto* q : getParameters())
+            if (auto* r = dynamic_cast<juce::RangedAudioParameter*> (q))
+                if ((r->paramID.startsWith ("b_") || r->paramID.startsWith ("s2_")) && p->getChildByAttribute ("id", r->paramID) == nullptr)
+                    r->setValueNotifyingHost (r->getDefaultValue());
     }
     exportBits = xml->getIntAttribute ("exportBits", 24);
     exportRate = juce::jmin (48000, xml->getIntAttribute ("exportRate", 48000));
@@ -970,40 +1150,41 @@ void KizamiProcessor::setStateInformation (const void* data, int size)
     exportRepeats = xml->getIntAttribute ("exportRepeats", 1);
     ownBpm = juce::jlimit (40.0, 220.0, xml->getDoubleAttribute ("bpm", 120.0));
 
-    ++jobId;                                       // 読み込み中の処理があれば無効に
+    for (auto& id : jobId) ++id;                   // 読み込み中の処理があれば無効に
     const juce::ScopedLock sl (lock);
-    model.loading = false;
-    model.error.clear();
-    model.numSlices = juce::jlimit (2, maxSlices, xml->getIntAttribute ("slices", 8));
-    fillEven (model);
-    const auto gone = xml->getStringAttribute ("removed");
-    for (int i = 0; i < maxSlices; ++i) model.removed[(size_t) i] = i < gone.length() && gone[i] == '1';
-    const auto b = juce::StringArray::fromTokens (xml->getStringAttribute ("bounds"), " ", {});
-    if (b.size() == model.numSlices + 1)
-    {
-        double prev = 0;
-        for (int i = 0; i < b.size(); ++i)
-            prev = model.bounds[(size_t) i] = juce::jlimit (prev, 1.0, b[i].getDoubleValue());
-    }
-    const auto path = xml->getStringAttribute ("file");
-    model.file = juce::File::isAbsolutePath (path) ? juce::File (path) : juce::File();
-    model.start = xml->getDoubleAttribute ("start");
-    model.length = xml->getDoubleAttribute ("length");
-    const auto st = juce::StringArray::fromTokens (xml->getStringAttribute ("steps"), " ", {});
+    const juce::XmlElement none ("NONE");
+    auto child = [&] (const char* name) -> const juce::XmlElement& { auto* c = xml->getChildByName (name); return c != nullptr ? *c : none; };
+    const auto &xb = child ("BASS"), &x2 = child ("SAMPLE2");
+    readSource (*xml, sources[0]);
+    readSource (x2, sources[1]);
+
+    auto barsOf = [] (const juce::XmlElement& x, const char* name, int other) { return juce::jlimit (1, maxBars, x.getIntAttribute (name, other)); };
+    auto perBarOf = [] (const juce::XmlElement& x, const char* name, int other) { return juce::jlimit (1, maxStepsPerBar, x.getIntAttribute (name, other)); };
     Pattern pattern;                               // 0.1 の保存データは 1小節・16分割として読む
-    pattern.bars = juce::jlimit (1, maxBars, xml->getIntAttribute ("bars", 1));
-    pattern.drumBars = juce::jlimit (1, maxBars, xml->getIntAttribute ("drumBars", pattern.bars));   // 0.4 までは共通だった
-    pattern.perBar = juce::jlimit (1, maxStepsPerBar, xml->getIntAttribute ("perBar", 16));
-    pattern.drumPerBar = juce::jlimit (1, maxStepsPerBar, xml->getIntAttribute ("drumPerBar", pattern.perBar));   // 0.5 までは共通だった
-    pattern.steps.assign ((size_t) (pattern.bars * pattern.perBar), -1);
-    for (int i = 0; i < (int) pattern.steps.size() && i < st.size(); ++i)
-        pattern.steps[(size_t) i] = juce::jlimit ((int) held, model.numSlices - 1, st[i].getIntValue());
+    pattern.bars[sampleLayer]     = barsOf (*xml, "bars", 1);
+    pattern.bars[drumLayer]       = barsOf (*xml, "drumBars", pattern.bars[sampleLayer]);          // 0.4 までは共通だった
+    pattern.perBar[sampleLayer]   = perBarOf (*xml, "perBar", 16);
+    pattern.perBar[drumLayer]     = perBarOf (*xml, "drumPerBar", pattern.perBar[sampleLayer]);    // 0.5 までは共通だった
+    pattern.bars[bassLayer]       = barsOf (xb, "bars", 1);
+    pattern.perBar[bassLayer]     = perBarOf (xb, "perBar", 16);
+    pattern.bars[sample2Layer]    = barsOf (x2, "bars", 1);
+    pattern.perBar[sample2Layer]  = perBarOf (x2, "perBar", 16);
+    auto count = [&] (int l) { return pattern.bars[(size_t) l] * pattern.perBar[(size_t) l]; };
+    pattern.steps  = readSteps (xml->getStringAttribute ("steps"), count (sampleLayer), sources[0].numSlices - 1);
+    pattern.bass   = readSteps (xb.getStringAttribute ("steps"), count (bassLayer), bassNotes - 1);
+    pattern.steps2 = readSteps (x2.getStringAttribute ("steps"), count (sample2Layer), sources[1].numSlices - 1);
+    const BassSettings start;
+    bass.sound = juce::jlimit (0, numBassSounds - 1, xb.getIntAttribute ("sound", start.sound));
+    bass.root = juce::jlimit (0, 11, xb.getIntAttribute ("root", start.root));
+    bass.minor = xb.getBoolAttribute ("minor", start.minor);
+    bass.allNotes = xb.getBoolAttribute ("allNotes", start.allNotes);
+    engine.bass.sound = bass.sound;
 
     // ドラム。0.3 までのデータにはないので、内蔵音・空のパターンになる
     for (size_t i = 0; i < numDrums; ++i)
     {
-        pattern.drums[i].assign ((size_t) (pattern.drumBars * pattern.drumPerBar), -1);
-        model.drums[i] = { drumNames[i], (int) i, {} };
+        pattern.drums[i].assign ((size_t) count (drumLayer), -1);
+        drums[i] = { drumNames[i], (int) i, {} };
         engine.drumLevelDb[i] = drumDefaultLevels[i];
         engine.drumTune[i] = 0.0f;
     }
@@ -1015,31 +1196,34 @@ void KizamiProcessor::setStateInformation (const void* data, int size)
         for (int i = 0; i < on.length() && i < (int) pattern.drums[track].size(); ++i) pattern.drums[track][(size_t) i] = on[i] == '1' ? 1 : on[i] == '2' ? held : rest;
         engine.drumLevelDb[track] = juce::jlimit (-60.0f, 12.0f, (float) d->getDoubleAttribute ("level"));
         engine.drumTune[track] = juce::jlimit (-24.0f, 24.0f, (float) d->getDoubleAttribute ("tune"));
-        auto& m = model.drums[track];
+        auto& m = drums[track];
         const int sound = d->getIntAttribute ("sound", (int) track);
         if (sound == -2) m = { "Empty", -2, {} };
         else if (juce::isPositiveAndBelow (sound, numSounds)) m = { drumNames[sound], sound, {} };
         else
         {
-            juce::MemoryBlock audio;
-            if (audio.fromBase64Encoding (d->getStringAttribute ("audio")))
-                m = { d->getStringAttribute ("name"), -1, decodeClip (formats, audio.getData(), audio.getSize(), 11.0) };
+            juce::MemoryBlock block;
+            if (block.fromBase64Encoding (d->getStringAttribute ("audio")))
+                m = { d->getStringAttribute ("name"), -1, decodeClip (formats, block.getData(), block.getSize(), 11.0) };
         }
         ++track;
     }
     for (size_t i = 0; i < numDrums; ++i)
-        if (model.drums[i].clip == nullptr && model.drums[i].builtIn != -2)
+        if (drums[i].clip == nullptr && drums[i].builtIn != -2)
         {
-            const int type = model.drums[i].builtIn >= 0 ? model.drums[i].builtIn : (int) i;
-            model.drums[i] = { drumNames[type], type, synthDrum (type) };
+            const int type = drums[i].builtIn >= 0 ? drums[i].builtIn : (int) i;
+            drums[i] = { drumNames[type], type, synthDrum (type) };
         }
     rebuildDrums();
     applyPattern (pattern);
-    model.clip = clip;
-    ++model.clipId;
+    for (size_t i = 0; i < 2; ++i)
+    {
+        sources[i].clip = clips[i];
+        ++sources[i].clipId;
+        rebuildKit ((int) i);
+    }
     undo.clear();
     redo.clear();
-    rebuildKit();
 }
 
 juce::AudioProcessor* JUCE_CALLTYPE createPluginFilter() { return new KizamiProcessor(); }

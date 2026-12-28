@@ -57,7 +57,7 @@ private:
     Mode hit (int x) const;
 
     KizamiProcessor& proc;
-    juce::AudioThumbnailCache cache { 1 };
+    juce::AudioThumbnailCache cache { 2 };
     juce::AudioThumbnail thumb;
     juce::File shown;
     double viewStart = 0, viewLen = 1, selA = 0, selLen = 0, dragA = 0, dragLen = 0;
@@ -102,7 +102,7 @@ private:
     int playing = -1;
 };
 
-// 1小節分のマス目
+// 1小節分のマス目。一度に1音だけのレイヤー (Sample, Sample2, Bass) で使う
 class StepGrid : public juce::Component
 {
 public:
@@ -112,18 +112,40 @@ public:
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
     void mouseDrag (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
     int bar = 0;                                   // 表示している小節
     std::function<void (int)> onMenu;               // 名前の上で右クリック
 private:
-    static constexpr int padW = 48;
-    juce::Rectangle<float> cell (int step, int slice) const;
-    bool locate (juce::Point<int>, int& step, int& slice) const;
+    static constexpr int padW = 48, maxRows = 16;  // ベースは行が多いので、16行ずつ見せて上下に送る
+    struct Row { int value; juce::String label; juce::Colour colour; bool off, strong; };
+    int shownRows() const   { return layer == kizami::bassLayer ? juce::jmin (maxRows, (int) rows.size()) : (int) rows.size(); }
+    bool scrolls() const    { return shownRows() < (int) rows.size(); }
+    int gridRight() const   { return getWidth() - (scrolls() ? 12 : 0); }
+    void scrollTo (int);
+    juce::Rectangle<float> cell (int step, int line) const;
+    bool locate (juce::Point<int>, int& step, int& row) const;       // row は値 (切れ端の番号か音の高さ)
     KizamiProcessor& proc;
-    std::array<bool, kizami::maxSlices> removed {};
-    int slices = 8, perBar = 16, step = -1, playing = -1, beats = 4;
-    bool erasing = false, linking = false;
+    std::vector<Row> rows;                         // 上から順に
+    int layer = 0, perBar = 16, step = -1, playing = -1, beats = 4, top = 1000;
+    float wheel = 0;
+    bool erasing = false, linking = false, scrolling = false;
     int downStep = 0, downRow = 0;
     KizamiProcessor::Pattern before;
+};
+
+// 選んだベースの音の形
+class BassView : public juce::Component
+{
+public:
+    explicit BassView (KizamiProcessor& p) : proc (p) {}
+    void refresh();
+    void tick();
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+private:
+    KizamiProcessor& proc;
+    int sound = -1, note = 9, lit = -1;
+    std::vector<float> wave;
 };
 
 // ドラムのマス目。行が音、列が時間
@@ -173,6 +195,8 @@ private:
     KizamiProcessor& proc;
     KizamiProcessor::View view;
     int count = 0, columns = 4, layer = 0, lit = 0;
+    std::vector<int> notes;                        // ベースのとき、パッドごとの音
+    int valueOf (int pad) const { return layer == kizami::bassLayer ? notes[(size_t) pad] : pad; }
     std::map<int, int> down;                       // 指やキーごとに、押しているパッド
     juce::Image waves;
 };
@@ -322,14 +346,15 @@ private:
     BarTabs tabs;
     DrumGrid drumGrid;
     DrumView drumView;
+    BassView bassView;
     PadGrid pads;
     FilterView filter;
     ExportPanel exportPanel;
     AboutPanel aboutPanel;
     juce::Label bpm;
-    juce::ComboBox slicesBox, barsBox, stepsBox;
+    juce::ComboBox slicesBox, barsBox, stepsBox, bassBox, keyBox;
     juce::TextButton open, about, exportButton, play, zoomIn, zoomOut, even, snap, shuffle, undo, redo, clear, mute,
-                     sampleTab, drumTab, soundButton, loadButton, linkButton,
+                     sampleTab, sample2Tab, bassTab, drumTab, allNotes, soundButton, loadButton, linkButton,
                      stepsTab, padsTab, rec, click, hold;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAtt;
     std::array<Knob, 5> knobs;

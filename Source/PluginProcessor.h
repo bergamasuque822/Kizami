@@ -33,7 +33,7 @@ public:
     void setStateInformation (const void*, int) override;
 
     // ---- 画面から使う操作 ----
-    struct View                                    // 画面表示用の写し
+    struct Source                                  // 録音と、その刻み方。Sample と Sample2 に1つずつ
     {
         juce::File file;
         double start = 0, length = 0;              // 選択範囲 (秒)
@@ -42,6 +42,11 @@ public:
         kizami::Clip::Ptr clip;
         juce::String error;
         bool loading = false;
+        std::array<bool, kizami::maxSlices> removed {};               // 消した切れ端
+        int clipId = 0;                            // 切り出すたびに増える番号
+    };
+    struct View : Source                           // 画面表示用の写し
+    {
         struct Drum
         {
             juce::String name;
@@ -49,11 +54,11 @@ public:
             kizami::Clip::Ptr clip;
         };
         std::array<Drum, kizami::numDrums> drums;
-        std::array<bool, kizami::maxSlices> removed {};               // 消した切れ端
-        int clipId = 0;                            // 切り出すたびに増える番号
     };
-    View getView() const;
+    View getView (int source = -1) const;          // -1 = 画面に出しているほう
+    int source() const { return layer == kizami::sample2Layer ? 1 : 0; }
 
+    // ---- ここから setSliceRemoved までは、画面に出しているほうの録音に効く ----
     void openFile (const juce::File&);
     void setSelection (double startSec, double lengthSec);
     void setNumSlices (int);
@@ -62,20 +67,19 @@ public:
     void snapToOnsets();
 
     void setBars (int layer, int bars);            // 小節数はレイヤーごとに違ってよい
-    int getBars (int l) const { return l == 1 ? engine.drumBars.load() : engine.bars.load(); }
-    int getStep (int l) const { return l == 1 ? engine.shownDrumStep.load() : engine.shownStep.load(); }
+    int getBars (int l) const { return l == kizami::drumLayer ? engine.drumBars.load() : engine.lane (l).bars.load(); }
+    int getStep (int l) const { return l == kizami::drumLayer ? engine.shownDrumStep.load() : engine.lane (l).shownStep.load(); }
     void setStepsPerBar (int layer, int steps);
-    int getStepsPerBar (int l) const { return l == 1 ? engine.drumStepsPerBar.load() : engine.stepsPerBar.load(); }
+    int getStepsPerBar (int l) const { return l == kizami::drumLayer ? engine.drumStepsPerBar.load() : engine.lane (l).perBar.load(); }
     struct Pattern
     {
-        int bars = 1, drumBars = 1, perBar = 16, drumPerBar = 16;
-        std::vector<int> steps;                                      // 切れ端の番号, rest, held
+        std::array<int, kizami::numLayers> bars { 1, 1, 1, 1 }, perBar { 16, 16, 16, 16 };
+        std::vector<int> steps, bass, steps2;                        // 切れ端の番号か音の高さ, rest, held
         std::array<std::vector<int>, kizami::numDrums> drums;        // 1, rest, held
-        std::vector<int>& lane (int l, int row) { return l == 1 ? drums[(size_t) row] : steps; }
+        std::vector<int>& lane (int l, int row = 0) { return l == kizami::drumLayer ? drums[(size_t) row] : l == kizami::bassLayer ? bass : l == kizami::sample2Layer ? steps2 : steps; }
         bool operator== (const Pattern& o) const
         {
-            return bars == o.bars && drumBars == o.drumBars && perBar == o.perBar && drumPerBar == o.drumPerBar
-                && steps == o.steps && drums == o.drums;
+            return bars == o.bars && perBar == o.perBar && steps == o.steps && bass == o.bass && steps2 == o.steps2 && drums == o.drums;
         }
     };
     Pattern getPattern() const;
@@ -92,9 +96,23 @@ public:
     std::atomic<bool> padView { false };           // マス目の代わりにパッドを出す
     void setRecording (bool);
 
-    void setStep (int step, int slice);            // step はパターン全体での番号
-    void shuffle();
-    void clearSteps();
+    void setStep (int step, int slice, int layer = 0);     // step はパターン全体での番号
+    void shuffle (int layer = 0);
+    void clearSteps (int layer = 0);
+
+    // ---- ベース ----
+    struct BassSettings
+    {
+        int sound = 1, root = 9;                   // root は C = 0。はじめは A minor
+        bool minor = true, allNotes = false;       // allNotes = キーに関係なく半音すべてを並べる
+        bool operator== (const BassSettings& o) const { return sound == o.sound && root == o.root && minor == o.minor && allNotes == o.allNotes; }
+    };
+    BassSettings getBass() const { const juce::ScopedLock sl (lock); return bass; }
+    void setBass (BassSettings);                   // キーを変えると、打ち込んだ音も同じ度数へ移る
+    static bool inKey (const BassSettings&, int note);
+    static int moveToKey (int note, const BassSettings& from, const BassSettings& to);
+    std::vector<int> bassRows (bool withUsed) const;       // 並べる音。低いほうから
+    static juce::String noteName (int note);
 
     // ---- ドラム ----
     void setDrumStep (int track, int step, bool on);
@@ -106,11 +124,11 @@ public:
     void removeDrum (int track);                   // 音を消して空にする。打ち込んだマス目は残す
     void setSliceRemoved (int slice, bool);
     void loadDrum (int track, const juce::File&);  // 長くても10秒まで
-    std::atomic<int> layer { 0 };                  // 画面に出しているレイヤー (0 = サンプル, 1 = ドラム)
+    std::atomic<int> layer { 0 };                  // 画面に出しているレイヤー (kizami::Layer)
 
     void undoSteps();
     void redoSteps();
-    bool isPatternEmpty() const;
+    bool isPatternEmpty (int layer = 0) const;
     bool canUndo() const { return ! undo.empty(); }
     bool canRedo() const { return ! redo.empty(); }
     void pushUndo();
@@ -127,6 +145,7 @@ public:
     std::atomic<int> exportMp3 { 0 }, exportBits { 24 }, exportKbps { 320 }, exportRate { 48000 }, exportRepeats { 1 };    // 最後に選んだ形式
 
     kizami::Engine engine;
+    static const char* const prefix[kizami::numLayers];    // つまみの ID の頭につく文字
     juce::AudioFormatManager formats;
     juce::AudioProcessorValueTreeState params;
     std::atomic<bool> preview { false };
@@ -142,36 +161,45 @@ public:
 private:
     struct Job
     {
+        int source = 0;
         juce::File file;
         double start = 0, length = 0;              // start < 0 なら自動で決める
         int id = 0;
     };
-    void requestLoad (const juce::File&, double start, double length);
+    void requestLoad (int source, const juce::File&, double start, double length);
     void runJob (const Job&);
     kizami::EngineParams readParams() const;
     void rebuildDrums();                           // 同上
     void setDrum (int track, View::Drum);
-    void rebuildKit();                             // lock を持って呼ぶ
+    void rebuildKit (int source);                  // lock を持って呼ぶ
+    bool sounds (int layer, const kizami::EngineParams&) const;      // 何か鳴るか
     void timerCallback() override;
-    static void fillEven (View&);
+    static void fillEven (Source&);
 
     mutable juce::CriticalSection lock;
-    View model;
-    std::atomic<int> jobId { 0 };
+    std::array<Source, 2> sources;
+    std::array<View::Drum, kizami::numDrums> drums;
+    BassSettings bass;
+    std::array<std::atomic<int>, 2> jobId { 0, 0 };
     std::atomic<bool> closing { false };
     std::atomic<bool> dirty { false };
 
-    juce::MemoryBlock encoded;                     // 保存用に圧縮した音
-    kizami::Clip::Ptr encodedFor;
+    std::array<juce::MemoryBlock, 2> encoded;      // 保存用に圧縮した音
+    std::array<kizami::Clip::Ptr, 2> encodedFor;
 
     // Undo / Redo の1回ぶん。打ち込みのほか、切る位置とドラムの音も覚える
     struct Snapshot
     {
         Pattern pattern;
-        int numSlices = 8;
-        std::array<double, kizami::maxSlices + 1> bounds {};
-        std::array<bool, kizami::maxSlices> removed {};
-        int clipId = 0;                            // 録音そのものは抱えず、同じものかどうかだけ見る
+        struct Cuts                                // 録音そのものは抱えず、同じものかどうかだけ見る
+        {
+            int numSlices = 8, clipId = 0;
+            std::array<double, kizami::maxSlices + 1> bounds {};
+            std::array<bool, kizami::maxSlices> removed {};
+            bool operator== (const Cuts& o) const { return numSlices == o.numSlices && clipId == o.clipId && bounds == o.bounds && removed == o.removed; }
+        };
+        std::array<Cuts, 2> cuts;
+        BassSettings bass;
         std::array<View::Drum, kizami::numDrums> drums;
         std::array<float, kizami::numDrums> levels {}, tunes {};
         bool operator== (const Snapshot&) const;
@@ -184,7 +212,7 @@ private:
     bool previewWasOn = false;
 
     struct Raw { std::atomic<float> *pitch, *fine, *gate, *low, *high, *pump, *drive, *reverb, *vol, *mute; };
-    std::array<Raw, 2> raw;                        // 0 = サンプル, 1 = ドラム
+    std::array<Raw, kizami::numLayers> raw;
     juce::ThreadPool pool { 1 };                   // 最後に宣言 = 最初に破棄
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (KizamiProcessor)
