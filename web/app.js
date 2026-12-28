@@ -18,8 +18,8 @@ const S = {
 let song = null, clip = null, undo = [], redo = [];
 const hits = Array(K.numDrums).fill(null);              // decoded audio per drum row
 const gone = r => S.layer ? !hits[r] : S.removed[r];   // a sound the user took away
-// On a computer the page is laid out like the standalone app: 980 x 761 units, and one unit is U pixels
-let desk = false, U = 1;
+// On a computer the page is laid out like the standalone app: 980 x 761 units. One unit is X pixels across and Y down; U scales the type
+let desk = false, U = 1, X = 1, Y = 1;
 const total = (l = S.layer) => S.bars[l] * S.per[l];    // steps in one layer
 const lcm = (a, b) => { let x = a, y = b; while (y) [x, y] = [y, x % y]; return a / x * b; };
 
@@ -275,12 +275,12 @@ function drawWave(now) {
   }
 }
 // The grid shows one page: a bar, or part of a bar when the steps would be too small to tap
-const PAD = () => desk ? Math.round((S.layer ? 120 : 44) * U) : S.layer ? 82 : 32;
+const PAD = () => desk ? Math.round((S.layer ? 120 : 44) * X) : S.layer ? 82 : 32;
 const cols = () => { const room = (($('gridBox').clientWidth || $('main').clientWidth) - PAD()) / (17 * U); let c = S.per[S.layer]; while (c > room && c % 2 === 0) c /= 2; return c; };
 const rows = () => S.layer ? K.numDrums : S.slices;
 const wide = matchMedia('(orientation:landscape) and (min-width:560px)');
 const rowH = () => {                           // fill the height, and scroll only when rows would get too thin
-  if (desk) return Math.max(14 * U, Math.floor(($('gridBox').clientHeight - 1) / rows()));
+  if (desk) return Math.max(14 * Y, Math.floor(($('gridBox').clientHeight - 1) / rows()));
   return clamp(Math.floor(($('gridBox').clientHeight - 1) / rows()), S.layer ? 21 : wide.matches ? 24 : 26, 64);
 };
 function drawGrid(now) {
@@ -722,9 +722,15 @@ function frame() {
   requestAnimationFrame(frame);
 }
 function chooseLayout() {
-  const u = Math.min(innerWidth / 980, innerHeight / 761, 1.6), on = matchMedia('(pointer:fine)').matches && u >= 0.75, was = desk;
-  desk = on; U = on ? u : 1;
-  $('app').classList.toggle('desk', on); document.documentElement.classList.toggle('deskpage', on); $('app').style.setProperty('--u', U + 'px'); $('deskSliders').hidden = !on;
+  // a computer keeps this layout even in a low window (Windows at 150 % leaves about 540 px): it gets flatter, and scrolls only below 500 px
+  const phone = /Android|iPhone|iPad|iPod/.test(navigator.userAgent), on = !phone && matchMedia('(any-pointer:fine)').matches && innerWidth >= 735, was = desk;
+  desk = on;
+  Y = on ? clamp(innerHeight / 761, 0.66, 1.6) : 1; X = on ? clamp(innerWidth / 980, 0.75, Y * 1.6) : 1; U = on ? Math.min(X, Y * 1.2) : 1;
+  if (on) Y = Math.min(Y, X * 1.15);                                                       // a tall, narrow window: do not stretch downwards
+  if (on) U = Math.min(U, Y * 1.2);
+  $('app').classList.toggle('desk', on); document.documentElement.classList.toggle('deskpage', on);
+  for (const [k, v] of [['--x', X], ['--y', Y], ['--u', U], ['--k', Math.min(X, Y)], ['--top', Math.max(0, (innerHeight - 761 * Y) / 2)]]) $('app').style.setProperty(k, v + 'px');
+  $('deskSliders').hidden = !on;
   if (on !== was) { stepNames(); padLayout = ''; if (on && screen === 'fx') { show('pattern'); return; } }
   sync();
 }
