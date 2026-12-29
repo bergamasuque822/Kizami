@@ -974,6 +974,22 @@ int main (int argc, char** argv)
         check (w.error.isEmpty() && w.file == juce::File (argv[i]) && w.clip->audio.getMagnitude (0, w.clip->audio.getNumSamples()) > 0.001f,
                "opens " + w.file.getFileName() + " at " + juce::String (w.start, 2) + " s");
     }
+    {   // FX: Shift を押している間は、離しても効いたまま
+        KizamiProcessor q;
+        q.setRateAndBufferSizeDetails (48000, 480); q.prepareToPlay (48000, 480);
+        set (q, "xy_effect", 0); set (q, "xy2_effect", 4);
+        XyPad pad (q); pad.setSize (980, 500);
+        bool shift = false; pad.shiftDown = [&] { return shift; };
+        auto mouse = [&] (float x) { return juce::MouseEvent (juce::Desktop::getInstance().getMainMouseSource(), { x, 100.0f }, {}, 0, 0, 0, 0, 0, &pad, &pad, {}, { x, 100.0f }, {}, 1, false); };
+        auto on = [&] (const char* id) { return q.params.getRawParameterValue (id)->load() > 0.5f; };
+        auto tap = [&] (float x) { pad.mouseDown (mouse (x)); pad.mouseUp (mouse (x)); pad.tick(); };
+        tap (100); const bool plain = on ("xy_on");
+        shift = true; tap (100); tap (800); const bool both = on ("xy_on") && on ("xy2_on");
+        pad.mouseDown (mouse (100)); shift = false; pad.tick(); const bool touched = on ("xy_on") && ! on ("xy2_on");
+        pad.mouseUp (mouse (100)); const bool freed = ! on ("xy_on");
+        shift = true; tap (100); q.xyHold = true; shift = false; pad.tick(); const bool held = on ("xy_on");
+        check (! plain && both && touched && freed && held, "Shift holds the effects on the FX page only while it is down");
+    }
     const auto bad = dir.getChildFile ("bad.wav"); bad.replaceWithText ("not audio");
     p.openFile (bad); pump (300);
     check (p.getView().error.isNotEmpty() && p.getView().clip != nullptr, "bad file shows an error and keeps the old sound");

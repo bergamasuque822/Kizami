@@ -3,7 +3,7 @@ cmake_minimum_required(VERSION 3.22)
 # SPDX-License-Identifier: GPL-3.0-or-later
 # GPL v3 で公開するので、JUCE の起動画面は表示しない (JUCE_DISPLAY_SPLASH_SCREEN=0)。
 # ソースを公開しない形で配るときは、JUCE の商用ライセンスが別に必要。
-project(Kizami VERSION 0.15.1 LANGUAGES C CXX)
+project(Kizami VERSION 0.15.2 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

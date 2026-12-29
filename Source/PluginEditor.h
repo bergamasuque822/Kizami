@@ -270,7 +270,7 @@ class XyPad : public juce::Component
 {
 public:
     explicit XyPad (KizamiProcessor& p) : proc (p) { setMouseCursor (juce::MouseCursor::CrosshairCursor); }
-    ~XyPad() override { release(); }
+    ~XyPad() override;
     void tick();
     void paint (juce::Graphics&) override;
     void mouseDown (const juce::MouseEvent&) override;
@@ -278,7 +278,9 @@ public:
     void mouseUp (const juce::MouseEvent& e) override { release (e.source.getIndex()); }
     void release (int source = -1);                // -1 = 全部
     void set (int slot, const char* id, float value);
+    std::function<bool()> shiftDown = [] { return juce::ModifierKeys::getCurrentModifiersRealtime().isShiftDown(); };
 private:
+    std::array<bool, kizami::xySlots> shiftHeld {};              // Shift を押している間だけ、離しても効かせている側
     juce::Rectangle<float> area (int slot) const;  // 2つ選ぶと、左右に半分ずつ
     void follow (const juce::MouseEvent&, int slot);
     void paintPane (juce::Graphics&, int slot);
@@ -379,6 +381,20 @@ private:
     juce::TextButton close { "Close" };
 };
 
+// 単体版のウィンドウを、タイトルバーが画面の外へ出ない範囲だけで動かす。
+// JUCE の枠は大きさの制限だけを見て、位置の制限を捨ててしまうので、その後に位置を整える
+class KeepOnScreen : public juce::ComponentBoundsConstrainer
+{
+public:
+    ~KeepOnScreen() override { detach(); }
+    void attach (juce::ResizableWindow*);
+    void detach();
+    void checkBounds (juce::Rectangle<int>& bounds, const juce::Rectangle<int>& previous, const juce::Rectangle<int>& limits, bool top, bool left, bool bottom, bool right) override;
+private:
+    juce::Component::SafePointer<juce::ResizableWindow> window;
+    juce::ComponentBoundsConstrainer* inner = nullptr;
+};
+
 class KizamiEditor : public juce::AudioProcessorEditor,
                      public juce::FileDragAndDropTarget,
                      private juce::ChangeListener,
@@ -387,6 +403,7 @@ class KizamiEditor : public juce::AudioProcessorEditor,
 public:
     explicit KizamiEditor (KizamiProcessor&);
     ~KizamiEditor() override;
+    void parentHierarchyChanged() override;
     void paint (juce::Graphics&) override {}
     void resized() override;
     bool keyPressed (const juce::KeyPress&) override;
@@ -398,6 +415,7 @@ public:
     void fileDragExit (const juce::StringArray&) override            { body.dragOver = false; body.repaint(); }
 
 private:
+    KeepOnScreen keepOnScreen;
     void changeListenerCallback (juce::ChangeBroadcaster*) override { refresh(); }
     void timerCallback() override;
     void refresh();

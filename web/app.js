@@ -51,7 +51,7 @@ const lcm = (a, b) => { let x = a, y = b; while (y) [x, y] = [y, x % y]; return 
 const V = new URL(document.currentScript.src).search;      // the website adds a version here, so an update is never mixed with old files
 const worker = new Worker('engine.js' + V);
 let ctx = null, analyser = null, master = null, playing = null, wantPlay = false, busy = false, stale = false, jobs = {}, jobId = 0, lastJob = '';
-const touchXy = [0, 1].map(() => ({ on: false, x: 0.5, y: 0.5 })); let holdXy = false;   // fingers on the left and right half
+const touchXy = [0, 1].map(() => ({ on: false, x: 0.5, y: 0.5 })); let holdXy = false, shift = false; const byShift = [false, false];   // fingers on the left and right half
 let padBus = null;                             // pads join the mix here, so the XY effects reach them too
 let fxNode;                                    // effects on the audio thread; null where the browser has none, undefined until known
 
@@ -768,12 +768,17 @@ const pane = (k, w) => S.xy.types[k] < 0 ? null : S.xy.types[1 - k] < 0 ? [0, w]
   c.onpointerdown = e => {
     const [x, y, w, h] = at(c, e); if (S.xy.types[0] < 0 && S.xy.types[1] < 0) return; const k = S.xy.types[0] >= 0 && (S.xy.types[1] < 0 || x < w / 2) ? 0 : 1;
     if (e.button || y > h - lineH() || [...fingers.values()].includes(k)) return;
-    audio(); fingers.set(e.pointerId, k); c.setPointerCapture(e.pointerId); touchXy[k].on = true; move(e, k);
+    audio(); fingers.set(e.pointerId, k); c.setPointerCapture(e.pointerId); byShift[k] = false; touchXy[k].on = true; move(e, k);
   };
   c.onpointermove = e => { if (fingers.has(e.pointerId)) move(e, fingers.get(e.pointerId)); };
-  c.onpointerup = c.onpointercancel = e => { const k = fingers.get(e.pointerId); if (k === undefined) return; fingers.delete(e.pointerId); if (!holdXy) letGo(k); if (recording) { sendMotion(); touch(); } if (!fxNode) render(); paint(); };
+  c.onpointerup = c.onpointercancel = e => { const k = fingers.get(e.pointerId); if (k === undefined) return; fingers.delete(e.pointerId); if (!holdXy) { if (e.shiftKey || shift) byShift[k] = shift = true; else letGo(k); } if (recording) { sendMotion(); touch(); } if (!fxNode) render(); paint(); };
   c.oncontextmenu = e => e.preventDefault();
-  $('xyHold').onclick = () => { holdXy = !holdXy; if (!holdXy) letGo(); sync(); };
+  $('xyHold').onclick = () => { holdXy = !holdXy; if (!holdXy) letGo(); byShift.fill(false); sync(); };
+  // Shift works as Hold while it is down. Let go of it, and whatever no finger is on goes back
+  const setShift = on => { if (on === shift) return; shift = on; if (!on) [0, 1].forEach(k => { if (byShift[k]) { byShift[k] = false; if (!holdXy) { letGo(k); if (recording) { sendMotion(); touch(); } if (!fxNode) render(); } } }); if (screen === 'xy') { sync(); paint(); } };
+  addEventListener('keydown', e => { if (e.key === 'Shift') setShift(true); });
+  addEventListener('keyup', e => { if (e.key === 'Shift') setShift(false); });
+  addEventListener('blur', () => setShift(false));
 }
 const type = (g, size, weight = 500) => { g.font = `${weight} ${size}px Barlow, system-ui, sans-serif`; };
 function drawXy() {
@@ -979,7 +984,7 @@ $('bassKey').onchange = e => setBass({ root: +e.target.value });
 $('allNotes').onclick = () => setBass({ all: !S.bass.all });
 $('songFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) openSong(f); };
 $('drumFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) openHit(S.track, f); };
-for (const [id, tip] of Object.entries({ play: 'Play or stop (space bar)', openExport: 'Save the loop as WAV or MP3', bassSound: 'Choose the bass sound. With Acid, a linked note slides into the note right after it', bassKey: 'Key of the bass line. Changing it moves the notes with it', allNotes: 'Show all twelve notes instead of the notes in the key', tabSample: 'Chop a recording', tabSample2: 'Chop another recording and lay it on top', tabBass: 'Write a bass line', tabDrums: 'Program drums', even: 'Space the cuts evenly', snap: 'Move each cut to the strongest attack nearby', shuffle: 'Suggest a new pattern', undo: 'Undo (Ctrl+Z)', redo: 'Redo (Ctrl+Shift+Z)', clear: 'Empty the pattern', mute: "Silence this layer's pattern", link: 'Drag across steps to hold one long note, or click a step to join it to the one before', xyRec: 'Record your moves into the loop. Undo removes the whole take', xyHold: 'Keep the effect on after you let go', xyBars: 'Length of the timeline. New bars repeat the recorded moves', viewXy: 'Effects for the whole mix, played on a large pad', mixRec: 'Record fader and mute moves. Each one is written from where you touch it to the end of the timeline', mixBars: 'Length of the timeline. New bars repeat the recorded moves', viewMix: 'Level and mute of every layer', rec: 'Record what you play into the pattern. Undo removes the whole take', click: 'Play each sound to its end', hold: 'Play only while the pad is held down' })) $(id).title = tip;
+for (const [id, tip] of Object.entries({ play: 'Play or stop (space bar)', openExport: 'Save the loop as WAV or MP3', bassSound: 'Choose the bass sound. With Acid, a linked note slides into the note right after it', bassKey: 'Key of the bass line. Changing it moves the notes with it', allNotes: 'Show all twelve notes instead of the notes in the key', tabSample: 'Chop a recording', tabSample2: 'Chop another recording and lay it on top', tabBass: 'Write a bass line', tabDrums: 'Program drums', even: 'Space the cuts evenly', snap: 'Move each cut to the strongest attack nearby', shuffle: 'Suggest a new pattern', undo: 'Undo (Ctrl+Z)', redo: 'Redo (Ctrl+Shift+Z)', clear: 'Empty the pattern', mute: "Silence this layer's pattern", link: 'Drag across steps to hold one long note, or click a step to join it to the one before', xyRec: 'Record your moves into the loop. Undo removes the whole take', xyHold: 'Keep the effect on after you let go. Shift does the same while it is down', xyBars: 'Length of the timeline. New bars repeat the recorded moves', viewXy: 'Effects for the whole mix, played on a large pad', mixRec: 'Record fader and mute moves. Each one is written from where you touch it to the end of the timeline', mixBars: 'Length of the timeline. New bars repeat the recorded moves', viewMix: 'Level and mute of every layer', rec: 'Record what you play into the pattern. Undo removes the whole take', click: 'Play each sound to its end', hold: 'Play only while the pad is held down' })) $(id).title = tip;
 addEventListener('dragover', e => e.preventDefault());
 addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) drum() && screen !== 'xy' && screen !== 'mix' && $('gridBox').contains(e.target) ? openHit(clamp(Math.floor(at($('grid'), e)[1] / rowH()), 0, K.numDrums - 1), f) : openSong(f); });
 $('sound').onchange = e => {
@@ -1009,7 +1014,7 @@ let screen = 'pattern';
 const show = name => {
   if (name !== screen) record(false);
   screen = name; if (name !== 'pads') for (const v of [...voices]) release(v);
-  if (name !== 'xy' && !holdXy) letGo();
+  if (name !== 'xy' && !holdXy) { letGo(); byShift.fill(false); }
   $('app').classList.toggle('xyview', name === 'xy'); $('app').classList.toggle('mixview', name === 'mix'); $('app').classList.toggle('whole', name === 'xy' || name === 'mix'); sendMix();
   $('app').classList.toggle('fxview', name === 'fx'); $('app').classList.toggle('padsview', name === 'pads');
   for (const [id, n] of [['viewPattern', 'pattern'], ['viewPads', 'pads'], ['viewXy', 'xy'], ['viewMix', 'mix'], ['viewFx', 'fx']]) $(id).setAttribute('aria-pressed', n === name);
@@ -1067,7 +1072,7 @@ function sync() {
   $('overview').hidden = !desk && (d || b || !song);
   $('zoomIn').hidden = $('zoomOut').hidden = !song;
   const onXy = screen === 'xy', whole = onXy || screen === 'mix'; $('app').classList.toggle('recpads', screen === 'pads' && recording); $('mixBars').value = S.mix.bars; TABS.forEach((id, l) => $(id).setAttribute('aria-pressed', !whole && l === S.layer));
-  $('xyBars').value = S.xy.bars; $('xyHold').setAttribute('aria-pressed', holdXy); [...$('xyFx').children].forEach((b, t) => b.setAttribute('aria-pressed', S.xy.types.includes(t))); $('mute').setAttribute('aria-pressed', onXy ? S.xy.mute : S.mute[S.layer]);
+  $('xyBars').value = S.xy.bars; $('xyHold').setAttribute('aria-pressed', holdXy || shift); [...$('xyFx').children].forEach((b, t) => b.setAttribute('aria-pressed', S.xy.types.includes(t))); $('mute').setAttribute('aria-pressed', onXy ? S.xy.mute : S.mute[S.layer]);
   $('sampleTools').hidden = d || b; $('bassTools').hidden = !b; $('bassSound').value = S.bass.sound; $('bassKey').value = S.bass.root; $('allNotes').setAttribute('aria-pressed', S.bass.all); $('drumTools').hidden = $('hitTools').hidden = !d;
   $('link').setAttribute('aria-pressed', S.link);
   $('even').disabled = $('snap').disabled = !clip; $('undo').disabled = !undo.length; $('redo').disabled = !redo.length;

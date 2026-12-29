@@ -1845,8 +1845,16 @@ void XyPad::repaintMark (int slot, juce::uint32 packed)
     repaint (around (juce::Rectangle<float> (24, 24).withCentre (at)).getIntersection (around (a)));
 }
 
+XyPad::~XyPad()
+{
+    release();
+    for (int k = 0; k < xySlots; ++k) if (shiftHeld[(size_t) k] && ! proc.xyHold) set (k, "on", 0.0f);
+}
+
 void XyPad::tick()
 {
+    if ((shiftHeld[0] || shiftHeld[1]) && (proc.xyHold || ! shiftDown()))      // Shift を離したら、触れていない側を戻す
+        for (int k = 0; k < xySlots; ++k) if (std::exchange (shiftHeld[(size_t) k], false) && ! proc.xyHold) set (k, "on", 0.0f);
     if (! isVisible()) return;
     // 触れている間は、音の処理を待たずに指の位置を描く
     std::array<juce::uint32, xySlots> now;
@@ -1897,6 +1905,7 @@ void XyPad::mouseDown (const juce::MouseEvent& e)
     if (area (slot).isEmpty() || ! area (slot).expanded (3).contains (e.position)) return;
     for (auto& t : touching) if (t.second == slot) return;       // その側は、もう別の指が触れている
     touching[e.source.getIndex()] = slot;
+    shiftHeld[(size_t) slot] = false;
     for (auto* id : { "on", "x", "y" }) proc.params.getParameter (KizamiProcessor::xyPrefix[slot] + juce::String (id))->beginChangeGesture();
     follow (e, slot);
     set (slot, "on", 1.0f);
@@ -1913,7 +1922,10 @@ void XyPad::release (int source)
     for (auto it = touching.begin(); it != touching.end();)
     {
         if (source >= 0 && it->first != source) { ++it; continue; }
-        if (! proc.xyHold) set (it->second, "on", 0.0f);
+        if (! proc.xyHold)
+        {
+            if (shiftDown()) shiftHeld[(size_t) it->second] = true; else set (it->second, "on", 0.0f);
+        }
         for (auto* id : { "on", "x", "y" }) proc.params.getParameter (KizamiProcessor::xyPrefix[it->second] + juce::String (id))->endChangeGesture();
         it = touching.erase (it);
     }
@@ -2185,7 +2197,7 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
     setup (padsTab, "Pads", "Play the sounds by hand", [this] { setView (true, false); });
     setup (xyTab, "FX", "Effects for the whole mix, played on a large pad", [this] { setView (proc.padView, ! proc.xyView); });
     setup (mixTab, "MIX", "Level and mute of every layer", [this] { setView (proc.padView, false, ! proc.mixView); });      // もう一度押すと、元のページに戻る
-    setup (xyHold, "Hold", "Keep the effect on after you let go", [this] { proc.xyHold = ! proc.xyHold; if (! proc.xyHold) for (int k = 0; k < xySlots; ++k) xyPad.set (k, "on", 0.0f); updateView(); });
+    setup (xyHold, "Hold", "Keep the effect on after you let go. Shift does the same while it is down", [this] { proc.xyHold = ! proc.xyHold; if (! proc.xyHold) for (int k = 0; k < xySlots; ++k) xyPad.set (k, "on", 0.0f); updateView(); });
     setup (rec, "Rec", "Record what you play into the pattern. Undo removes the whole take", [this] { proc.setRecording (! proc.engine.recording); updateView(); });
     setup (click, "Click", "Play each sound to its end, from pads and MIDI", [this] { pads.releaseAll(); proc.engine.holdMode = false; updateView(); });
     setup (hold, "Hold", "Play only while the pad or MIDI key is held down", [this] { pads.releaseAll(); proc.engine.holdMode = true; updateView(); });
@@ -2343,14 +2355,57 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
         if (auto* v4 = dynamic_cast<juce::LookAndFeel_V4*> (&juce::LookAndFeel::getDefaultLookAndFeel()))
             v4->setColourScheme ({ juce::Colour (0xff191b1f), cControl, cControl, cLineHi, cText, cLineHi, cText, cLineHi, cText });
     setResizable (true, true);
-    setResizeLimits (W * 7 / 10, H * 7 / 10, W * 2, H * 2);
+    setResizeLimits (W / 2, H / 2, W * 2, H * 2);
     getConstrainer()->setFixedAspectRatio ((double) W / H);
-    setSize (W, H);
+    double fits = 1.0;
+    if (proc.isStandalone())                       // 画面に収まらないときは、縮めて開く
+        if (const auto* screen = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay())
+            fits = juce::jlimit (0.5, 1.0, juce::jmin ((screen->userArea.getHeight() - 40) / (double) H, (screen->userArea.getWidth() - 10) / (double) W));
+    setSize (juce::roundToInt (W * fits), juce::roundToInt (H * fits));
 
     proc.addChangeListener (this);
     setLayer (proc.layer);
     timerCallback();
     startTimerHz (30);
+}
+
+void KeepOnScreen::attach (juce::ResizableWindow* w)
+{
+    if (w == window.getComponent()) return;
+    detach();
+    if (w == nullptr) return;
+    window = w;
+    inner = w->getConstrainer();
+    w->setConstrainer (this);
+}
+
+void KeepOnScreen::detach()
+{
+    if (window != nullptr && window->getConstrainer() == this) window->setConstrainer (inner);
+    window = nullptr;
+    inner = nullptr;
+}
+
+void KeepOnScreen::checkBounds (juce::Rectangle<int>& b, const juce::Rectangle<int>& previous, const juce::Rectangle<int>& limits, bool top, bool left, bool bottom, bool right)
+{
+    if (inner != nullptr) inner->checkBounds (b, previous, limits, top, left, bottom, right);
+    if (top || left || bottom || right) return;
+    constexpr int bar = 40, side = 160;            // 必ず残す、タイトルバーの高さと幅
+    b.setY (juce::jlimit (limits.getY(), juce::jmax (limits.getY(), limits.getBottom() - bar), b.getY()));
+    b.setX (juce::jlimit (limits.getX() + side - b.getWidth(), juce::jmax (limits.getX(), limits.getRight() - side), b.getX()));
+}
+
+void KizamiEditor::parentHierarchyChanged()
+{
+    juce::AudioProcessorEditor::parentHierarchyChanged();
+    if (! proc.isStandalone()) return;
+    auto* w = findParentComponentOfClass<juce::ResizableWindow>();
+    if (w == nullptr) { keepOnScreen.detach(); return; }
+    // ウィンドウを組み立てている途中で付けると、いちばん小さい大きさにされてしまう。できあがってから付ける
+    juce::MessageManager::callAsync ([safe = juce::Component::SafePointer<KizamiEditor> (this)]
+    {
+        if (safe != nullptr) safe->keepOnScreen.attach (safe->findParentComponentOfClass<juce::ResizableWindow>());
+    });
 }
 
 KizamiEditor::~KizamiEditor()
@@ -2649,6 +2704,7 @@ void KizamiEditor::timerCallback()
     xyPad.tick();
     mixView.tick();
     padTimeline.tick();
+    if (proc.xyView) xyHold.setToggleState (proc.xyHold || xyPad.shiftDown(), juce::dontSendNotification);
     if (proc.xyView)                               // DAW のオートメーションで替わることもある
         for (int i = 0; i < numXy; ++i) xyButtons[(size_t) i].setToggleState (proc.xyEffect (0) == i || proc.xyEffect (1) == i, juce::dontSendNotification);
     if (proc.engine.recording && ! proc.preview && ! proc.hostPlaying) { proc.setRecording (false); updateView(); }   // 止めたら録音も終わる
