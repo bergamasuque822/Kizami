@@ -16,9 +16,10 @@ const fxDefaults = l => ({ pitch: 0, fine: 0, gate: l === DRUM ? 1 : 0.85, low: 
 const newSource = () => ({ name: '', slices: 8, bounds: K.evenBounds(8), start: 0, length: 4, removed: Array(K.maxSlices).fill(false) });
 const S = {
   bpm: 120, bars: [1, 1, 1, 1], per: [16, 16, 16, 16], pages: [0, 0, 0, 0], fx: LAYERS.map(fxDefaults), mute: [false, false, false, false], layer: 0, track: 0, link: false,
-  src: [newSource(), newSource()], steps: LAYERS.map(l => drum(l) ? null : Array(16).fill(-1)), bass: { sound: 1, root: 9, minor: true, all: false },
+  src: [newSource(), newSource()], steps: LAYERS.map(l => drum(l) ? null : Array(16).fill(-1)), bass: { sound: 1, root: 0, minor: false, all: false },
   drums: K.drumNames.slice(0, K.numDrums).map((name, i) => ({ name, builtIn: i, level: K.drumLevels[i], tune: 0, steps: Array(16).fill(-1) })),
   xy: { types: [0, -1], newer: 0, mute: false, bars: 1, motion: [0, 1].map(() => Array(K.motionPerBar).fill(0)) },       // the FX page: effects on the left and right, and recorded moves, one number per point
+  mix: { bars: 1, tracks: LAYERS.map(() => Array(K.motionPerBar).fill(0)) },         // recorded fader and mute moves, one list per layer
 };
 // The recordings themselves: the whole song, the chosen part, how often it changed, and the part of the song in view
 const tapes = [0, 1].map(() => ({ song: null, clip: null, no: 0, view: { a: 0, len: 1, peaks: null, key: '', top: 1 } }));
@@ -30,8 +31,11 @@ const gone = r => drum() ? !hits[r] : !bass() && src().removed[r];   // a sound 
 let desk = false, U = 1, X = 1, Y = 1;
 const total = (l = S.layer) => S.bars[l] * S.per[l];    // steps in one layer
 // Bass notes count semitones up from C0. In a key only its own notes are listed, with any others already in use
-const NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'], MAJOR = [0, 2, 4, 5, 7, 9, 11], MINOR = [0, 2, 3, 5, 7, 8, 10];
-const noteName = n => NAMES[n % 12] + Math.floor(n / 12), inKey = (b, n) => (b.minor ? MINOR : MAJOR).includes((n - b.root + 12) % 12);
+const SHARPS = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B'], FLATS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
+// Spelling follows the circle of fifths. F# and Gb have six signs each; Gb goes with Eb minor, which is written more often than D# minor
+const names = root => [1, 3, 5, 6, 8, 10].includes(root) ? FLATS : SHARPS, keyName = root => names(root)[root] + ' major (' + names(root)[(root + 9) % 12] + ' minor)';
+const MAJOR = [0, 2, 4, 5, 7, 9, 11], MINOR = [0, 2, 3, 5, 7, 8, 10];
+const noteName = n => names(S.bass.root)[n % 12] + Math.floor(n / 12), inKey = (b, n) => (b.minor ? MINOR : MAJOR).includes((n - b.root + 12) % 12);
 const bassNotes = used => Array.from({ length: K.bassNotes }, (_, n) => n).filter(n => S.bass.all || inKey(S.bass, n) || (used && S.steps[BASS].includes(n)));
 function moveToKey(n, from, to) {              // keep each note's place in the scale
   const rel = n - from.root + 24, pc = rel % 12, a = from.minor ? MINOR : MAJOR, b = to.minor ? MINOR : MAJOR;
@@ -67,18 +71,38 @@ function audio() {
       const n = new AudioWorkletNode(ctx, 'kizami-fx', { numberOfInputs: K.numLayers + 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit', processorOptions: { fx: S.fx } });
       n.connect(analyser); return n;
     };
-    Promise.race([start(), new Promise((_, no) => setTimeout(no, 3000))]).catch(() => null).then(n => { fxNode = n || null; if (n) { padBus.disconnect(); padBus.connect(n, 0, K.numLayers); } sendFx(); sendXy(); sendMotion(); render(); });
+    Promise.race([start(), new Promise((_, no) => setTimeout(no, 3000))]).catch(() => null).then(n => { fxNode = n || null; if (n) { padBus.disconnect(); padBus.connect(n, 0, K.numLayers); n.port.onmessage = ({ data }) => data.forEach((v, i) => { peaksNow[i] = Math.max(peaksNow[i], v); }); } sendFx(); sendXy(); sendMotion(); sendMix(true); render(); });
   }
   if (ctx.state !== 'running') ctx.resume();
   return ctx;
 }
-const sendFx = () => { if (fxNode) fxNode.port.postMessage({ fx: S.fx }); };
+const sendFx = () => { if (fxNode) fxNode.port.postMessage({ fx: S.fx }); sendMix(); };
+// ---- mixer moves. A fader or mute that is touched wins over its recording until the timeline starts again ----
+const live = LAYERS.map(() => ({ held: 0, latched: 0 })), peaksNow = [0, 0, 0, 0];
+let take = null, mixPoint = -1;                // levels from before a take: whatever is not touched keeps them
+const hasMute = l => S.mix.tracks[l].some(K.hasMute), hasMix = () => S.mix.tracks.some(t => t.some(Boolean));
+function sendMix(tracks, touched, bits = 0) {
+  if (fxNode) fxNode.port.postMessage({ meters: screen === 'mix', mix: LAYERS.map(l => ({ db: S.fx[l].output, mute: S.mute[l], baseDb: take ? take[l].db : S.fx[l].output, baseMute: take ? take[l].mute : S.mute[l], mixing: !!take, held: live[l].held, touch: l === touched ? bits : 0, ...(tracks ? { track: S.mix.tracks[l], hasFader: S.mix.tracks[l].some(K.hasFader), hasMute: hasMute(l) } : {}) })) });
+}
+function touchMix(l, bits) { if (playing) live[l].latched |= bits; recordMix(); sendMix(false, l, bits); }
+function recordMix() {                         // follow the loop, and write what is touched into every point passed
+  if (!playing) { for (const v of live) v.latched = 0; mixPoint = -1; return; }
+  const n = S.mix.tracks[0].length, k = Math.floor(barNow() * K.motionPerBar) % n;
+  const write = (a, b) => { if (take) LAYERS.forEach(l => { const t = S.mix.tracks[l], on = live[l].latched; if (on) for (let i = a; i <= b; i++) { if (on & K.FADER) t[i] = K.withFader(t[i], S.fx[l].output); if (on & K.MUTE) t[i] = K.withMute(t[i], S.mute[l]); } }); };
+  if (mixPoint >= 0 && k < mixPoint) { write(mixPoint + 1, n - 1); for (const v of live) v.latched = v.held; write(0, k); }
+  else write(mixPoint < 0 || k === mixPoint ? k : mixPoint + 1, k);
+  mixPoint = k;
+}
+function mixNow(l) {                           // what a layer is set to at this moment
+  const t = S.mix.tracks[l], v = playing ? t[Math.floor(barNow() * K.motionPerBar) % t.length] : 0, own = playing ? live[l].latched : 3, base = take ? take[l] : { db: S.fx[l].output, mute: S.mute[l] };
+  return { db: own & K.FADER ? S.fx[l].output : K.hasFader(v) ? K.faderOf(v) : base.db, mute: own & K.MUTE ? S.mute[l] : K.hasMute(v) ? K.muteOf(v) : base.mute };
+}
 const heldXy = () => touchXy.map((t, k) => t.on && S.xy.types[k] >= 0 ? { type: S.xy.types[k], x: t.x, y: t.y } : null), moves = () => !S.xy.mute && S.xy.motion.some(m => m.some(Boolean));
 const sendXy = () => { if (fxNode) fxNode.port.postMessage({ xy: heldXy().map((p, k) => p || { type: -1, x: touchXy[k].x, y: touchXy[k].y }), tempo: 240 / S.bpm }); };
 const sendMotion = () => { if (fxNode) fxNode.port.postMessage({ motion: moves() ? S.xy.motion : null }); };
 const config = forExport => {
   const layers = LAYERS.map(l => {
-    if (S.mute[l]) return null;
+    if (S.mute[l] && !take && !hasMute(l)) return null;      // a layer with recorded mutes keeps running and is silenced by its fader
     const c = { bars: S.bars[l], per: S.per[l], fx: S.fx[l] };
     if (drum(l)) return S.drums.some((d, i) => hits[i] && d.steps.some(s => s >= 0)) ? { ...c, drums: S.drums.map(({ steps, level, tune }) => ({ steps, level, tune })) } : null;
     if (bass(l)) return S.steps[l].some(s => s >= 0) ? { ...c, steps: S.steps[l], sound: S.bass.sound } : null;
@@ -87,12 +111,13 @@ const config = forExport => {
   });
   // the loop is as long as it takes for all layers to come round together
   const held = heldXy(), any = held.some(Boolean), xy = (forExport || !fxNode) && (any || moves()) ? { held, motion: S.xy.mute ? S.xy.motion.map(() => [0]) : S.xy.motion } : null;
-  return { bpm: S.bpm, layers, xy, bars: [...LAYERS.filter(l => !forExport || layers[l]).map(l => S.bars[l]), ...(!forExport || (xy && moves()) ? [S.xy.bars] : [])].reduce(lcm, 1) };
+  const mix = (forExport || !fxNode) && hasMix() ? S.mix.tracks : null, levels = LAYERS.map(l => ({ db: S.fx[l].output, mute: S.mute[l] }));
+  return { bpm: S.bpm, layers, xy, mix, levels, bars: [...LAYERS.filter(l => !forExport || layers[l]).map(l => S.bars[l]), ...(!forExport || (xy && moves()) ? [S.xy.bars] : []), ...(!forExport || mix ? [S.mix.bars] : [])].reduce(lcm, 1) };
 };
 function render() {                            // one job at a time; the newest settings win
   if (!wantPlay || fxNode === undefined) return;
   if (busy) { stale = true; return; }
-  const cfg = config(), live = !!fxNode;
+  const cfg = config(), live = !!fxNode; if (live) cfg.levels = [];
   if (live) for (const p of cfg.layers) if (p) p.fx = { pitch: p.fx.pitch, fine: p.fx.fine, gate: p.fx.gate };   // the rest is done live
   const key = JSON.stringify([cfg, tapes.map(t => t.no), hitIds]); stale = false;
   if (key === lastJob) return;
@@ -218,7 +243,7 @@ async function openHit(i, file) {
 
 // ---- pattern edits ----
 // One entry holds the pattern, the cuts and the drum sounds, so all of them can be undone and redone
-const snap = () => ({ p: JSON.stringify({ xy: [S.xy.bars, S.xy.motion], bars: S.bars, per: S.per, steps: S.steps, bass: S.bass, drums: S.drums.map(d => d.steps), src: S.src.map(({ slices, bounds, removed }) => ({ slices, bounds, removed })) }), clips: tapes.map(t => t.no), hits: hits.slice(), meta: S.drums.map(({ name, builtIn, level, tune }) => ({ name, builtIn, level, tune })) });
+const snap = () => ({ p: JSON.stringify({ xy: [S.xy.bars, S.xy.motion], mix: S.mix, bars: S.bars, per: S.per, steps: S.steps, bass: S.bass, drums: S.drums.map(d => d.steps), src: S.src.map(({ slices, bounds, removed }) => ({ slices, bounds, removed })) }), clips: tapes.map(t => t.no), hits: hits.slice(), meta: S.drums.map(({ name, builtIn, level, tune }) => ({ name, builtIn, level, tune })) });
 const same = (a, b) => a.p === b.p && a.clips.every((c, i) => c === b.clips[i]) && a.hits.every((h, i) => h === b.hits[i]);
 function keep() { redo = []; const s = snap(); if (!undo.length || !same(undo.at(-1), s)) undo.push(s); if (undo.length > 50) undo.shift(); }
 function restore(s) {
@@ -229,7 +254,7 @@ function restore(s) {
     d.slices = o.slices;
   });
   Object.assign(S, { bars: q.bars, per: q.per, steps: q.steps, bass: q.bass });
-  [S.xy.bars, S.xy.motion] = q.xy; sendMotion();
+  [S.xy.bars, S.xy.motion] = q.xy; S.mix = q.mix; sendMotion(); sendMix(true);
   q.drums.forEach((v, i) => { S.drums[i].steps = v; });
   s.hits.forEach((h, i) => { if (h !== hits[i]) { setHit(i, s.meta[i].builtIn, s.meta[i].name, h); Object.assign(S.drums[i], s.meta[i]); } });
   changed();
@@ -371,7 +396,7 @@ function drawGrid(now) {
   for (let i = 0; i < k; i++) rect(g, (first + i) % group === 0 ? C.hi : C.line, pad + i * cw, 0, 1, h);
   if (bass() && desk) g.font = `500 ${12 * U}px Barlow, system-ui, sans-serif`;
   for (let r = 0; r < n; r++) {
-    const v = list[r], off = gone(v), hue = off ? C.hi : colour(v, n), hot = now >= 0 && !muted && !off && cellAt(v, now) > 0, chosen = drum() && r === S.track, root = bass() && v % 12 === S.bass.root;
+    const v = list[r], off = gone(v), hue = off ? C.hi : colour(v, n), hot = now >= 0 && !muted && !off && cellAt(v, now) > 0, chosen = drum() && r === S.track, root = bass() && (v % 12 === S.bass.root || v % 12 === (S.bass.root + 9) % 12);
     rect(g, chosen ? C.hi : root ? '#30343a' : C.pad, 0, r * rh + 1, pad, rh - 1);
     if (hot) { g.globalAlpha = 0.45; rect(g, hue, 0, r * rh + 1, pad, rh - 1); g.globalAlpha = 1; }
     rect(g, hue, 0, r * rh + 1, 3, rh - 1);
@@ -638,11 +663,16 @@ function release(v) {                          // finger up in Hold mode, or cut
 const lightPad = (r, on) => { const b = $('padGrid').children[padList().indexOf(r)]; if (b) b.classList.toggle('hit', on); };
 function record(on) {
   if (on === recording) return;
-  recording = on; lastPoint.fill(-1); for (const id of ['rec', 'xyRec']) $(id).setAttribute('aria-pressed', on);
+  recording = on; lastPoint.fill(-1); for (const id of ['rec', 'xyRec', 'mixRec']) $(id).setAttribute('aria-pressed', on);
   if (on) { keep(); $('undo').disabled = false; $('redo').disabled = true; if (!wantPlay) $('play').click(); }
-  padHint(); if (screen === 'xy') { if (!on) sendMotion(); sync(); }
+  if (on && screen === 'mix') { take = LAYERS.map(l => ({ db: S.fx[l].output, mute: S.mute[l] })); mixPoint = -1; sendMix(true); render(); }
+  if (!on && take) {                           // the moves are in the timeline now, so the faders go back to where they were
+    recordMix(); LAYERS.forEach(l => { S.fx[l].output = take[l].db; S.mute[l] = take[l].mute; live[l].latched = live[l].held; });
+    take = null; sendMix(true); touch();
+  }
+  padHint(); if (screen === 'xy' && !on) sendMotion(); sync();
 }
-$('rec').onclick = $('xyRec').onclick = () => { audio(); record(!recording); };
+$('rec').onclick = $('xyRec').onclick = $('mixRec').onclick = () => { audio(); record(!recording); };
 // Click plays the whole sound, Hold plays it only while the finger is down: always exactly one of the two
 const playMode = hold => { if (hold === holding) return; for (const v of [...voices]) release(v); holding = hold; $('hold').setAttribute('aria-pressed', hold); $('click').setAttribute('aria-pressed', !hold); padHint(); };
 $('hold').onclick = () => playMode(true);
@@ -687,9 +717,9 @@ addEventListener('keyup', e => { const k = keyed[e.code]; if (k) { delete keyed[
 const XY_X = ['LOW PASS / HIGH PASS', 'RATE', 'LENGTH', 'LENGTH', 'TIME', 'SPEED', 'SAMPLE RATE'], XY_Y = ['RESONANCE', 'CHOP', 'PITCH', 'AMOUNT', 'AMOUNT', 'DEPTH', 'BITS'];
 const XY_COLS = [2, 6, 5, 4, 5, 4, 4], XY_ROWS = [4, 4, 5, 4, 4, 4, 4], xyColour = t => HUES[Math.floor(t * 8 / 7)], lastPoint = [-1, -1];
 function letGo(k) { touchXy.forEach((t, i) => { if (k === undefined || i === k) t.on = false; }); sendXy(); }
-function chooseXy(t) {                         // a chosen one goes off again, and a third takes the place of the older one
+function chooseXy(t) {                         // a chosen one goes off again, both can be off, and the left side fills first; and a third takes the place of the older one
   const x = S.xy, k = x.types.indexOf(t);
-  if (k >= 0) { if (x.types.includes(-1)) return; letGo(k); x.types[k] = -1; x.newer = 1 - k; }
+  if (k >= 0) { letGo(k); x.types[k] = -1; x.newer = 1 - k; }
   else { x.newer = x.types[0] < 0 ? 0 : x.types[1] < 0 ? 1 : 1 - x.newer; x.types[x.newer] = t; }
   sendXy(); changed();
 }
@@ -709,7 +739,7 @@ const pane = (k, w) => S.xy.types[k] < 0 ? null : S.xy.types[1 - k] < 0 ? [0, w]
   const c = $('xyPad'), fingers = new Map();
   const move = (e, k) => { const [x, y, w, h] = at(c, e), [x0, pw] = pane(k, w) || [0, w], t = touchXy[k]; t.x = clamp((x - x0) / pw, 0, 1); t.y = clamp(1 - y / (h - lineH() - 2), 0, 1); sendXy(); recordMove(); paint(); };
   c.onpointerdown = e => {
-    const [x, y, w, h] = at(c, e), k = S.xy.types[0] >= 0 && (S.xy.types[1] < 0 || x < w / 2) ? 0 : 1;
+    const [x, y, w, h] = at(c, e); if (S.xy.types[0] < 0 && S.xy.types[1] < 0) return; const k = S.xy.types[0] >= 0 && (S.xy.types[1] < 0 || x < w / 2) ? 0 : 1;
     if (e.button || y > h - lineH() || [...fingers.values()].includes(k)) return;
     audio(); fingers.set(e.pointerId, k); c.setPointerCapture(e.pointerId); touchXy[k].on = true; move(e, k);
   };
@@ -728,6 +758,7 @@ function drawXy() {
     g.save(); g.beginPath(); g.rect(p[0], 0, p[1], h); g.clip(); g.translate(p[0], 0);
     drawPane(g, p[1], h, k, held[k] || (plays ? K.unpackXy(S.xy.motion[k][Math.floor(pos)]) : null)); g.restore();
   }
+  if (S.xy.types[0] < 0 && S.xy.types[1] < 0) [0, 1].forEach(k => { rect(g, C.display, k ? w / 2 + 1 : 0, 0, w / 2 - 1, h); type(g, 40 * U, 600); g.fillStyle = C.hi; g.textAlign = 'center'; g.fillText(k + 1, w * (k + 0.5) / 2, h / 2); g.textAlign = 'left'; });
   drawTimeline(g, w, H - lineH(), lineH(), pos);
 }
 function drawPane(g, w, h, k, now) {
@@ -742,8 +773,13 @@ function drawPane(g, w, h, k, now) {
   g.lineWidth = 1.6;                           // recorded moves. With one effect on the page, those of the other side show faintly
   S.xy.motion.forEach((m, s) => {
     if (s !== k && S.xy.types[s] >= 0) return;
-    let was = null;
-    for (const v of m) { const p = K.unpackXy(v); if (was && p.type >= 0 && was.type === p.type) { g.globalAlpha = S.xy.mute ? 0.15 : p.type === t ? 0.55 : 0.25; g.strokeStyle = xyColour(p.type); g.beginPath(); g.moveTo(X(was), Y(was)); g.lineTo(X(p), Y(p)); g.stroke(); } was = p; }
+    const step = Math.max(1, S.xy.bars / 8);
+    for (let i = 0, was = -1, line = null; i <= m.length; i += step) {
+      const p = i < m.length ? K.unpackXy(m[Math.floor(i)]) : { type: -1 };
+      if (p.type !== was && line) { g.globalAlpha = S.xy.mute ? 0.15 : was === t ? 0.55 : 0.25; g.strokeStyle = xyColour(was); g.stroke(line); line = null; }
+      if (p.type >= 0) (line = line || new Path2D()).lineTo(X(p), Y(p));
+      was = p.type;
+    }
   });
   g.globalAlpha = 1; type(g, 13 * U); g.fillStyle = C.dim; g.textAlign = 'center'; g.fillText(XY_X[t], w / 2, h - 14 * U);
   g.save(); g.translate(14 * U, h / 2); g.rotate(-Math.PI / 2); g.fillText(XY_Y[t], 0, 0); g.restore(); g.textAlign = 'left';
@@ -757,21 +793,43 @@ function drawPane(g, w, h, k, now) {
   g.fillStyle = on ? C.text : C.dim; type(g, 17 * U, 600); g.fillText(narrow || !on ? name : name + '   ' + values, (narrow ? 12 : 34) * U, 20 * U);
   if (narrow && on) { type(g, Math.min(14 * U, w / 11.5)); g.fillText(values, 12 * U, 40 * U); }
 }
+// The ground of every timeline: numbered bars above, beats in stripes below
+function drawRuler(g, w, y0, h, bars) {
+  const ruler = 18 * U, top = y0 + ruler, bar = w / bars, beat = bar / 4, every = bar >= 24 ? 1 : bar >= 12 ? 2 : 4, fine = beat >= 10;
+  rect(g, '#191b1f', 0, y0, w, h); rect(g, C.display, 0, top, w, h - ruler); type(g, 13 * U); g.textAlign = 'left';
+  for (let i = 0; i < bars * 4; i++) {
+    const first = i % 4 === 0, b = i >> 2;
+    if (fine ? i % 2 === 0 : first && b % 2 === 0) rect(g, C.beat, i * beat, top, fine ? beat : bar, h - ruler);
+    if (first || fine) rect(g, first ? C.hi : C.line, i * beat, first ? y0 : top - 5, 1, first ? h : h - ruler + 5);
+    if (first && b % every === 0) { g.fillStyle = C.dim; g.fillText((bar > 60 ? 'Bar ' : '') + (b + 1), i * beat + 5, y0 + ruler / 2); }
+  }
+}
+function drawPlayhead(g, w, y0, h, at) {
+  if (at < 0) return;
+  const x = at * w; g.fillStyle = recording ? '#e0503c' : C.text;
+  g.fillRect(x - 1, y0 + 6, 2, h - 6); g.beginPath(); g.moveTo(x - 6, y0 + 2); g.lineTo(x + 6, y0 + 2); g.lineTo(x, y0 + 11); g.fill();
+}
+// While pads are recorded, the notes of the layer over time
+function drawPadTime() {
+  const [g, w, h] = fit($('padTime')); if (!w) return;
+  const n = total(), ruler = 18 * U, top = ruler + 2, list = drum() ? S.drums.map(d => d.steps) : [S.steps[S.layer]], rowsN = drum() ? K.numDrums : bass() ? K.bassNotes : src().slices, rh = (h - ruler - 4) / rowsN, cw = w / n;
+  drawRuler(g, w, 0, h, S.bars[S.layer]);
+  list.forEach((steps, d) => steps.forEach((v, i) => {
+    if (v < 0) return;
+    let k = 1; while (i + k < n && steps[i + k] === K.HELD) k++;
+    const row = drum() ? d : bass() ? rowsN - 1 - v : v; rect(g, colour(drum() ? d : v, rowsN), i * cw + 1, top + row * rh, Math.max(2, k * cw - 2), Math.max(2.5, rh - 1));
+  }));
+  const p = barNow(); drawPlayhead(g, w, 0, h, p < 0 ? -1 : p % S.bars[S.layer] / S.bars[S.layer]);
+}
 // Recorded moves over time: bars and beats, one row per side, and the up and down of each move inside its block
 function drawTimeline(g, w, y0, h, pos) {
-  const { bars, motion, mute } = S.xy, n = motion[0].length, ruler = 18 * U, top = y0 + ruler, cell = w / bars / 4, used = motion.map(m => m.some(Boolean)), two = used[0] && used[1], row = (h - ruler) / (two ? 2 : 1);
-  rect(g, '#191b1f', 0, y0, w, h); rect(g, C.display, 0, top, w, h - ruler); type(g, 13 * U);
-  for (let i = 0; i < bars * 4; i++) {
-    const first = i % 4 === 0;
-    if (i % 2 === 0) rect(g, C.beat, i * cell, top, cell, h);
-    rect(g, first ? C.hi : C.line, i * cell, first ? y0 : top - 5, 1, h);
-    if (first) { g.fillStyle = C.dim; g.fillText((w / bars > 60 ? 'Bar ' : '') + (i / 4 + 1), i * cell + 6, y0 + ruler / 2); }
-  }
+  const { bars, motion, mute } = S.xy, n = motion[0].length, ruler = 18 * U, top = y0 + ruler, used = motion.map(m => m.some(Boolean)), two = used[0] && used[1], row = (h - ruler) / (two ? 2 : 1), step = Math.max(1, bars / 8);
+  drawRuler(g, w, y0, h, bars);
   motion.forEach((m, k) => {
     const y = top + (two ? row * k : 0);
     for (let i = 0; i < n;) {
       const from = i, t = K.unpackXy(m[i]).type, line = new Path2D();
-      for (; i < n; i++) { const p = K.unpackXy(m[i]); if (p.type !== t) break; line.lineTo((i + 0.5) / n * w, y + 4 + (1 - p.y) * (row - 8)); }
+      for (; i < n; i++) { const p = K.unpackXy(m[i]); if (p.type !== t) break; if (i === from || i % step < 1) line.lineTo((i + 0.5) / n * w, y + 4 + (1 - p.y) * (row - 8)); }
       if (t < 0) continue;
       const x = from / n * w, bw = (i - from) / n * w, dim = mute ? 0.4 : 1;
       g.globalAlpha = 0.38 * dim; rect(g, xyColour(t), x, y + 1, bw, row - 2); g.globalAlpha = dim; rect(g, xyColour(t), x, y + 1, Math.min(3, bw), row - 2);
@@ -780,18 +838,87 @@ function drawTimeline(g, w, y0, h, pos) {
     }
   });
   if (!used[0] && !used[1]) { g.fillStyle = C.dim; g.textAlign = 'center'; g.fillText(recording ? 'Move on the pad to record' : w < 420 ? 'Press Rec and move on the pad' : 'Press Rec, then move on the pad. Your moves appear here', w / 2, top + (h - ruler) / 2); g.textAlign = 'left'; }
-  if (pos >= 0) {
-    const x = pos / n * w, c = recording ? '#e0503c' : C.text;
-    rect(g, c, x - 1, y0 + 6, 2, h - 6); g.beginPath(); g.moveTo(x - 6, y0 + 2); g.lineTo(x + 6, y0 + 2); g.lineTo(x, y0 + 11); g.fillStyle = c; g.fill();
-  }
+  drawPlayhead(g, w, y0, h, pos / n);
+}
+
+// ---- the mixer page ----
+const STRIPS = [SAMPLE, DRUM, SAMPLE2, BASS], STRIP_NAMES = ['Sample', 'Drums', 'Sample2', 'Bass'], STRIP_HUES = [0, 5, 3, 6].map(i => HUES[i]);
+const shownPeak = [0, 0, 0, 0]; let falling = false;
+function mixLayout(w, H) {                     // sizes for a computer, a phone and a phone on its side
+  const low = sideways.matches && !desk, line = desk ? Math.round(122 * Y) : low ? 62 : 86, h = H - line - 4, sw = w / 4, mh = desk ? 32 * Y : low ? 28 : 38;
+  const top = (desk ? 58 : low ? 34 : 52) * (desk ? Y : 1), foot = mh + (desk ? 52 * Y : low ? 26 : 44);
+  return { line, h, sw, mh, top, bottom: h - foot, capW: Math.min(58 * U, sw * 0.5), capH: (desk ? 28 : low ? 22 : 30) * U, muteW: Math.min(110 * U, sw - 14), muteY: h - mh - (desk ? 10 * Y : low ? 5 : 10) };
+}
+const faderY = (m, db) => m.bottom - (db - K.faderLow) / (K.faderHigh - K.faderLow) * (m.bottom - m.top);
+{
+  const c = $('mixPad'), grabs = new Map();
+  const setDb = (l, db) => { S.fx[l].output = clamp(Math.round(db * 10) / 10, K.faderLow, K.faderHigh); touchMix(l, K.FADER); touch(); };
+  const find = e => { const [x, y, w, H] = at(c, e), m = mixLayout(w, H), s = clamp(Math.floor(x / m.sw), 0, 3); return { m, y, s, l: STRIPS[s], inside: y < m.h, mute: y > m.muteY - 6 }; };
+  const move = e => { const { m, y } = find(e), q = grabs.get(e.pointerId); setDb(q.l, K.faderLow + (m.bottom - y - q.offset) / (m.bottom - m.top) * (K.faderHigh - K.faderLow)); };
+  c.onpointerdown = e => {
+    if (e.button) return; const f = find(e); if (!f.inside) return; audio();
+    if (f.mute) { S.mute[f.l] = !mixNow(f.l).mute; touchMix(f.l, K.MUTE); changed(); return; }
+    if (f.y < 26 || [...grabs.values()].some(q => q.l === f.l)) return;
+    const now = mixNow(f.l).db, y = faderY(f.m, now), cap = Math.abs(f.y - y) < f.m.capH * 0.8;       // on the cap it is taken from where it is
+    grabs.set(e.pointerId, { l: f.l, offset: cap ? y - f.y : 0 }); live[f.l].held = K.FADER; c.setPointerCapture(e.pointerId);
+    if (cap) setDb(f.l, now); move(e);
+  };
+  c.onpointermove = e => { if (grabs.has(e.pointerId)) move(e); };
+  c.onpointerup = c.onpointercancel = e => { const q = grabs.get(e.pointerId); if (!q) return; grabs.delete(e.pointerId); live[q.l].held = 0; sendMix(); };
+  c.ondblclick = e => { const f = find(e); if (f.inside && !f.mute) setDb(f.l, fxDefaults(f.l).output); };
+  c.addEventListener('wheel', e => { const f = find(e); if (f.inside && e.deltaY) { e.preventDefault(); setDb(f.l, mixNow(f.l).db + (e.deltaY < 0 ? 0.5 : -0.5)); } }, { passive: false });
+  c.oncontextmenu = e => e.preventDefault();
+}
+const round = (g, c, x, y, w, h, r) => { g.fillStyle = c; g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, r) : g.rect(x, y, w, h); g.fill(); };
+function drawMix() {
+  const [g, w, H] = fit($('mixPad')); if (!w) return;
+  const m = mixLayout(w, H); rect(g, C.chrome, 0, 0, w, H); falling = false;
+  STRIPS.forEach((l, s) => {
+    const x = s * m.sw, wide = m.sw > 120 * U, mid = x + m.sw / 2 + (wide ? 0 : 4), c = STRIP_HUES[s], { db, mute } = mixNow(l), y = faderY(m, db);
+    shownPeak[l] = Math.max(peaksNow[l], shownPeak[l] * 0.92); peaksNow[l] = 0; if (shownPeak[l] < 1e-4) shownPeak[l] = 0; else falling = true;
+    rect(g, s % 2 ? C.display : C.beat, x, 0, m.sw, m.h); g.globalAlpha = mute ? 0.35 : 1; rect(g, c, x, 0, m.sw, 3); g.globalAlpha = 1; if (s) rect(g, C.hi, x, 0, 1, m.h);
+    type(g, 16 * U, 600); g.textAlign = 'center'; g.fillStyle = mute ? C.dim : C.text; g.fillText(STRIP_NAMES[s], mid, 18 * U);
+    type(g, wide ? 12 * U : m.sw < 86 ? 10 : 11); g.textAlign = 'right';
+    for (const mark of m.bottom - m.top > 200 ? [12, 6, 0, -6, -12, -18, -24, -30, -36] : [12, 0, -12, -24, -36]) {
+      const my = faderY(m, mark), half = m.capW * 0.45; rect(g, mark ? C.hi : C.dim, mid - half, my - 0.5, half * 2, 1);
+      g.fillStyle = C.dim; g.fillText(mark === -36 ? '-\u221e' : (mark > 0 ? '+' : '') + mark, mid - m.capW / 2 - (wide ? 8 : 3), my);
+    }
+    const mx = mid + m.capW / 2 + (wide ? 14 * U : 5), mw = wide ? 10 * U : 6; rect(g, '#30343a', mx, m.top, mw, m.bottom - m.top);
+    if (shownPeak[l] > 0) { const ly = clamp(faderY(m, 20 * Math.log10(shownPeak[l])), m.top, m.bottom), over = faderY(m, 0); rect(g, c, mx, ly, mw, m.bottom - ly); if (ly < over) rect(g, '#e0503c', mx, ly, mw, over - ly); }
+    round(g, '#30343a', mid - 3, m.top, 6, m.bottom - m.top, 3); g.globalAlpha = mute ? 0.3 : 0.8; round(g, c, mid - 3, y, 6, m.bottom - y, 3); g.globalAlpha = 1;
+    round(g, C.display, mid - m.capW / 2 - 2, y - m.capH / 2 - 2, m.capW + 4, m.capH + 4, 5); round(g, mute ? C.hi : '#c9ced6', mid - m.capW / 2, y - m.capH / 2, m.capW, m.capH, 4); rect(g, C.display, mid - m.capW * 0.4, y - 1, m.capW * 0.8, 2);
+    type(g, 14 * U); g.textAlign = 'center'; g.fillStyle = C.text; g.fillText(db <= K.faderLow + 0.05 ? '-\u221e dB' : db.toFixed(1) + ' dB', mid, m.muteY - 12 * (desk ? Y : 1));
+    round(g, mute ? '#c04a3c' : '#30343a', mid - m.muteW / 2, m.muteY, m.muteW, m.mh, 3); type(g, 15 * U, mute ? 600 : 500); g.fillStyle = mute ? '#fff' : C.text; g.fillText('MUTE', mid, m.muteY + m.mh / 2 + 1); g.textAlign = 'left';
+  });
+  // recorded moves: the line is the fader, red is muted
+  const { bars, tracks } = S.mix, n = tracks[0].length, y0 = H - m.line, top = y0 + 18 * U, row = (H - top) / 4, X = i => i / n * w, step = Math.max(1, bars / 8);
+  drawRuler(g, w, y0, m.line, bars);
+  STRIPS.forEach((l, s) => {
+    const t = tracks[l], y = top + s * row, c = STRIP_HUES[s]; rect(g, C.line, 0, y, w, 1);
+    for (let a = 0, b; a < n; a = b) {
+      const kind = t[a] >> 16; for (b = a; b < n && t[b] >> 16 === kind;) b++;
+      if (kind === 2) { g.globalAlpha = 0.55; rect(g, '#c04a3c', X(a), y + 1, X(b) - X(a), row - 1); g.globalAlpha = 1; if (X(b) - X(a) > 44) { type(g, 12 * U); g.textAlign = 'right'; g.fillStyle = C.text; g.fillText('MUTE', X(b) - 6, y + row / 2 + 1); g.textAlign = 'left'; } }
+      if (kind === 1) { g.globalAlpha = 0.16; rect(g, c, X(a), y + 1, X(b) - X(a), row - 1); g.globalAlpha = 1; }
+    }
+    for (let a = 0; a < n; a++) {
+      if (!K.hasFader(t[a])) continue;
+      const line = new Path2D(), under = new Path2D(); let b = a, ly = 0; under.moveTo(X(a), y + row);
+      for (; b < n && K.hasFader(t[b]); b++) if (b === a || b % step < 1 || b + 1 === n || !K.hasFader(t[b + 1])) { ly = y + row - 2 - (K.faderOf(t[b]) - K.faderLow) / (K.faderHigh - K.faderLow) * (row - 4); line.lineTo(X(b), ly); under.lineTo(X(b), ly); }
+      line.lineTo(X(b), ly); under.lineTo(X(b), ly); under.lineTo(X(b), y + row); under.closePath();
+      g.globalAlpha = 0.28; g.fillStyle = c; g.fill(under); g.globalAlpha = 1; g.strokeStyle = c; g.lineWidth = 1.5; g.stroke(line); a = b;
+    }
+    type(g, 12 * U); g.fillStyle = C.dim; g.fillText(STRIP_NAMES[s], 6, y + row / 2 + 1);
+  });
+  drawPlayhead(g, w, y0, m.line, playing ? barNow() % bars / bars : -1);
 }
 
 // ---- controls ----
 const options = (el, list, text) => { el.replaceChildren(...list.map(v => new Option(text(v), v))); };
 options($('slices'), [2, 4, 6, 8, 12, 16, 24, 32], v => v + ' slices');
 options($('bars'), [1, 2, 3, 4, 6, 8], v => v + (v === 1 ? ' bar' : ' bars'));
-options($('xyBars'), [1, 2, 3, 4, 6, 8], v => v + (v === 1 ? ' bar' : ' bars'));
+for (const id of ['xyBars', 'mixBars']) options($(id), [1, 2, 3, 4, 6, 8, 12, 16, 24, 32], v => v + (v === 1 ? ' bar' : ' bars'));
 $('xyBars').onchange = e => { keep(); const n = +e.target.value; S.xy.motion = S.xy.motion.map(old => Array.from({ length: n * K.motionPerBar }, (_, i) => old[i % old.length])); S.xy.bars = n; sendMotion(); changed(); };
+$('mixBars').onchange = e => { keep(); const n = +e.target.value; S.mix.tracks = S.mix.tracks.map(old => Array.from({ length: n * K.motionPerBar }, (_, i) => old[i % old.length])); S.mix.bars = n; mixPoint = -1; sendMix(true); changed(); };
 const stepNames = () => options($('steps'), [4, 6, 8, 12, 16, 24, 32], v => v + (desk ? ' steps per bar' : ' steps'));
 stepNames();
 $('slices').onchange = e => { const n = +e.target.value, q = src(), l = S.layer; keep(); S.steps[l] = S.steps[l].map(s => s < 0 ? s : clamp(Math.floor(s * n / q.slices), 0, n - 1)); q.slices = n; q.bounds = K.evenBounds(n); q.removed.fill(false); changed(); };
@@ -800,20 +927,20 @@ $('steps').onchange = e => { setPer(+e.target.value); S.pages[S.layer] = 0; chan
 $('even').onclick = () => { keep(); src().bounds = K.evenBounds(src().slices); changed(); };
 $('snap').onclick = () => { keep(); src().bounds = K.snapBounds(tape().clip, src().slices); changed(); };
 options($('bassSound'), [0, 1, 2, 3], v => K.bassNames[v]);
-options($('bassKey'), Array.from({ length: 24 }, (_, i) => i), v => NAMES[v >> 1] + (v % 2 ? ' minor' : ' major'));
+options($('bassKey'), Array.from({ length: 12 }, (_, i) => i), keyName);
 function setBass(change) {
   const old = S.bass, now = { ...old, ...change }; keep();
   if (!now.all && (now.root !== old.root || now.minor !== old.minor)) S.steps[BASS] = S.steps[BASS].map(s => s < 0 ? s : moveToKey(s, old, now));
   S.bass = now; changed();
 }
 $('bassSound').onchange = e => { setBass({ sound: +e.target.value }); if (!wantPlay) hearBass(note, 0.5); };
-$('bassKey').onchange = e => { const v = +e.target.value; setBass({ root: v >> 1, minor: v % 2 === 1 }); };
+$('bassKey').onchange = e => setBass({ root: +e.target.value });
 $('allNotes').onclick = () => setBass({ all: !S.bass.all });
 $('songFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) openSong(f); };
 $('drumFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) openHit(S.track, f); };
-for (const [id, tip] of Object.entries({ play: 'Play or stop (space bar)', openExport: 'Save the loop as WAV or MP3', bassSound: 'Choose the bass sound. With Acid, a linked note slides into the note right after it', bassKey: 'Key of the bass line. Changing it moves the notes with it', allNotes: 'Show all twelve notes instead of the notes in the key', tabSample: 'Chop a recording', tabSample2: 'Chop another recording and lay it on top', tabBass: 'Write a bass line', tabDrums: 'Program drums', even: 'Space the cuts evenly', snap: 'Move each cut to the strongest attack nearby', shuffle: 'Suggest a new pattern', undo: 'Undo (Ctrl+Z)', redo: 'Redo (Ctrl+Shift+Z)', clear: 'Empty the pattern', mute: "Silence this layer's pattern", link: 'Drag across steps to hold one long note, or click a step to join it to the one before', xyRec: 'Record your moves into the loop. Undo removes the whole take', xyHold: 'Keep the effect on after you let go', xyBars: 'Length of the timeline. New bars repeat the recorded moves', viewXy: 'Effects for the whole mix, played on a large pad', rec: 'Record what you play into the pattern. Undo removes the whole take', click: 'Play each sound to its end', hold: 'Play only while the pad is held down' })) $(id).title = tip;
+for (const [id, tip] of Object.entries({ play: 'Play or stop (space bar)', openExport: 'Save the loop as WAV or MP3', bassSound: 'Choose the bass sound. With Acid, a linked note slides into the note right after it', bassKey: 'Key of the bass line. Changing it moves the notes with it', allNotes: 'Show all twelve notes instead of the notes in the key', tabSample: 'Chop a recording', tabSample2: 'Chop another recording and lay it on top', tabBass: 'Write a bass line', tabDrums: 'Program drums', even: 'Space the cuts evenly', snap: 'Move each cut to the strongest attack nearby', shuffle: 'Suggest a new pattern', undo: 'Undo (Ctrl+Z)', redo: 'Redo (Ctrl+Shift+Z)', clear: 'Empty the pattern', mute: "Silence this layer's pattern", link: 'Drag across steps to hold one long note, or click a step to join it to the one before', xyRec: 'Record your moves into the loop. Undo removes the whole take', xyHold: 'Keep the effect on after you let go', xyBars: 'Length of the timeline. New bars repeat the recorded moves', viewXy: 'Effects for the whole mix, played on a large pad', mixRec: 'Record fader and mute moves. Each one is written from where you touch it to the end of the timeline', mixBars: 'Length of the timeline. New bars repeat the recorded moves', viewMix: 'Level and mute of every layer', rec: 'Record what you play into the pattern. Undo removes the whole take', click: 'Play each sound to its end', hold: 'Play only while the pad is held down' })) $(id).title = tip;
 addEventListener('dragover', e => e.preventDefault());
-addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) drum() && screen !== 'xy' && $('gridBox').contains(e.target) ? openHit(clamp(Math.floor(at($('grid'), e)[1] / rowH()), 0, K.numDrums - 1), f) : openSong(f); });
+addEventListener('drop', e => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f) drum() && screen !== 'xy' && screen !== 'mix' && $('gridBox').contains(e.target) ? openHit(clamp(Math.floor(at($('grid'), e)[1] / rowH()), 0, K.numDrums - 1), f) : openSong(f); });
 $('sound').onchange = e => {
   const [kind, i] = e.target.value.split(':'), n = +i;
   if (kind === 'b') { keep(); setHit(S.track, n, K.drumNames[n]); S.drums[S.track].level = K.drumLevels[n]; }
@@ -829,7 +956,7 @@ const sliders = [
   slider('level', () => S.drums[S.track].level, v => { S.drums[S.track].level = v; }, v => v.toFixed(1) + ' dB'),
   slider('tune', () => S.drums[S.track].tune, v => { S.drums[S.track].tune = v; }, v => signed(v, ' st')),
   slider('deskFine', () => fx().fine, v => { fx().fine = v; }, v => signed(v, ' ct')),
-  slider('deskOut', () => fx().output, v => { fx().output = v; }, v => v.toFixed(1) + ' dB'),
+  slider('deskOut', () => fx().output, v => { fx().output = v; touchMix(S.layer, K.FADER); }, v => v.toFixed(1) + ' dB'),
 ];
 for (const [id, key] of [['deskFine', 'fine'], ['deskOut', 'output']]) $(id).ondblclick = () => { fx()[key] = fxDefaults(S.layer)[key]; changed(); };
 function setLayer(n) { if (n !== S.layer) { for (const v of [...voices]) release(v); scrolls[S.layer] = $('gridBox').scrollTop; scrollTo = scrolls[n]; } S.layer = n; sync(); }
@@ -842,25 +969,25 @@ const show = name => {
   if (name !== screen) record(false);
   screen = name; if (name !== 'pads') for (const v of [...voices]) release(v);
   if (name !== 'xy' && !holdXy) letGo();
-  $('app').classList.toggle('xyview', name === 'xy');
+  $('app').classList.toggle('xyview', name === 'xy'); $('app').classList.toggle('mixview', name === 'mix'); $('app').classList.toggle('whole', name === 'xy' || name === 'mix'); sendMix();
   $('app').classList.toggle('fxview', name === 'fx'); $('app').classList.toggle('padsview', name === 'pads');
-  for (const [id, n] of [['viewPattern', 'pattern'], ['viewPads', 'pads'], ['viewXy', 'xy'], ['viewFx', 'fx']]) $(id).setAttribute('aria-pressed', n === name);
-  $('main').scrollTop = 0; if (name === 'pads' || name === 'xy') audio(); sync();
+  for (const [id, n] of [['viewPattern', 'pattern'], ['viewPads', 'pads'], ['viewXy', 'xy'], ['viewMix', 'mix'], ['viewFx', 'fx']]) $(id).setAttribute('aria-pressed', n === name);
+  $('main').scrollTop = 0; if (name === 'pads' || name === 'xy' || name === 'mix') audio(); sync();
 };
 $('viewPattern').onclick = () => show('pattern');
 $('viewPads').onclick = () => show('pads');
 let cameFrom = 'pattern';                      // XY sits next to Export, and pressing it again goes back
-$('viewXy').onclick = () => { if (screen === 'xy') show(cameFrom); else { cameFrom = screen; show('xy'); } };
+for (const [id, name] of [['viewXy', 'xy'], ['viewMix', 'mix']]) $(id).onclick = () => { if (screen === name) show(cameFrom); else { if (screen !== 'xy' && screen !== 'mix') cameFrom = screen; show(name); } };
 $('viewFx').onclick = () => show('fx');
 const TABS = ['tabSample', 'tabDrums', 'tabBass', 'tabSample2'];
-TABS.forEach((id, l) => { $(id).onclick = () => { if (screen === 'xy') show('pattern'); setLayer(l); }; });
-$('mute').onclick = () => { if (screen === 'xy') { S.xy.mute = !S.xy.mute; sendMotion(); } else S.mute[S.layer] = !S.mute[S.layer]; changed(); };
+TABS.forEach((id, l) => { $(id).onclick = () => { if (screen === 'xy' || screen === 'mix') show('pattern'); setLayer(l); }; });
+$('mute').onclick = () => { if (screen === 'xy') { S.xy.mute = !S.xy.mute; sendMotion(); } else { S.mute[S.layer] = !S.mute[S.layer]; touchMix(S.layer, K.MUTE); } changed(); };
 $('bpm').onchange = e => { S.bpm = clamp(+e.target.value || S.bpm, 40, 220); sendXy(); changed(); };
 $('bpm').onkeydown = e => { if (e.key === 'Enter') e.target.blur(); };
 const rowPool = () => bass() ? bassNotes() : rowList();
 $('shuffle').onclick = () => { if (!drum() && !bass() && !tape().clip) { say('Open a recording first, or switch to Bass or Drums.'); return; } keep(); drum() ? shuffleDrums() : shuffleNotes(rowPool()); changed(); };
 $('link').onclick = () => { S.link = !S.link; sync(); };
-$('clear').onclick = $('xyClear').onclick = () => { keep(); if (screen === 'xy') { for (const m of S.xy.motion) m.fill(0); sendMotion(); } else if (drum()) for (const d of S.drums) d.steps.fill(-1); else S.steps[S.layer].fill(-1); changed(); };
+$('clear').onclick = $('xyClear').onclick = $('mixClear').onclick = () => { keep(); if (screen === 'mix') { for (const t of S.mix.tracks) t.fill(0); sendMix(true); } else if (screen === 'xy') { for (const m of S.xy.motion) m.fill(0); sendMotion(); } else if (drum()) for (const d of S.drums) d.steps.fill(-1); else S.steps[S.layer].fill(-1); changed(); };
 $('undo').onclick = goBack;
 $('redo').onclick = goOn;
 addEventListener('keydown', e => { if (!(e.ctrlKey || e.metaKey) || e.altKey || /INPUT/.test(e.target.tagName) || document.querySelector('dialog[open]')) return; const k = e.key.toLowerCase(); if (k === 'z') { e.preventDefault(); e.shiftKey ? goOn() : goBack(); } });
@@ -896,9 +1023,9 @@ function sync() {
   $('app').classList.toggle('drums', d); $('app').classList.toggle('bass', b);
   $('overview').hidden = !desk && (d || b || !song);
   $('zoomIn').hidden = $('zoomOut').hidden = !song;
-  const onXy = screen === 'xy'; TABS.forEach((id, l) => $(id).setAttribute('aria-pressed', !onXy && l === S.layer));
+  const onXy = screen === 'xy', whole = onXy || screen === 'mix'; $('app').classList.toggle('recpads', screen === 'pads' && recording); $('mixBars').value = S.mix.bars; TABS.forEach((id, l) => $(id).setAttribute('aria-pressed', !whole && l === S.layer));
   $('xyBars').value = S.xy.bars; $('xyHold').setAttribute('aria-pressed', holdXy); [...$('xyFx').children].forEach((b, t) => b.setAttribute('aria-pressed', S.xy.types.includes(t))); $('mute').setAttribute('aria-pressed', onXy ? S.xy.mute : S.mute[S.layer]);
-  $('sampleTools').hidden = d || b; $('bassTools').hidden = !b; $('bassSound').value = S.bass.sound; $('bassKey').value = S.bass.root * 2 + +S.bass.minor; $('allNotes').setAttribute('aria-pressed', S.bass.all); $('drumTools').hidden = $('hitTools').hidden = !d;
+  $('sampleTools').hidden = d || b; $('bassTools').hidden = !b; $('bassSound').value = S.bass.sound; $('bassKey').value = S.bass.root; $('allNotes').setAttribute('aria-pressed', S.bass.all); $('drumTools').hidden = $('hitTools').hidden = !d;
   $('link').setAttribute('aria-pressed', S.link);
   $('even').disabled = $('snap').disabled = !clip; $('undo').disabled = !undo.length; $('redo').disabled = !redo.length;
   $('slices').value = src().slices; $('bars').value = S.bars[S.layer]; $('steps').value = S.per[S.layer]; $('bpm').value = S.bpm;
@@ -909,13 +1036,16 @@ function sync() {
   $('pages').hidden = n < 2;
   $('pages').replaceChildren(...Array.from({ length: n }, (_, i) => { const b = document.createElement('button'); b.textContent = parts > 1 ? Math.floor(i / parts) + 1 + '.' + (i % parts + 1) : i + 1; b.setAttribute('aria-label', 'Bar ' + b.textContent); b.setAttribute('aria-pressed', i === S.pages[S.layer]); b.onclick = () => { S.pages[S.layer] = i; sync(); }; return b; }));
   const tab = $('pages').children[S.pages[S.layer]]; if (tab) $('pages').scrollLeft = tab.offsetLeft - $('pages').offsetLeft - 34;
-  $('deskHint').textContent = onXy ? (recording ? 'Undo removes the take' : '') : screen === 'pads' ? $('padHint').textContent : '';
+  $('deskHint').textContent = whole ? (recording ? 'Undo removes the take' : '') : screen === 'pads' ? $('padHint').textContent : '';
   buildPads(); renderPads();
   rails.forEach(f => f()); sliders.forEach(f => f()); knobs.forEach(f => f()); paint();
 }
 let lastStep = -1;
 function frame() {
-  if (screen === 'xy') { recordMove(); if (dirty) drawOverview(); if (dirty || playing) drawXy(); dirty = false; requestAnimationFrame(frame); return; }
+  if (screen === 'xy') { recordMix(); recordMove(); if (dirty) drawOverview(); if (dirty || playing) drawXy(); dirty = false; requestAnimationFrame(frame); return; }
+  recordMix();
+  if (screen === 'mix') { if (dirty) drawOverview(); if (dirty || playing || falling) drawMix(); dirty = false; requestAnimationFrame(frame); return; }
+  if (recording && screen === 'pads') drawPadTime();
   const p = barNow(), now = p < 0 ? -1 : Math.floor(p * S.per[S.layer] + 1e-6) % total();
   if (dirty || now !== lastStep) {
     if (screen === 'pads') { const list = padList(); [...$('padGrid').children].forEach((b, k) => { const i = list[k]; b.classList.toggle('now', now >= 0 && !S.mute[S.layer] && !gone(i) && cellAt(i, now) > 0); }); }
@@ -1025,6 +1155,7 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) store
     Object.assign(o, { bars: four(o.bars, () => 1), per: four(o.per, () => 16), pages: four(o.pages, () => 0), mute: four(o.mute, () => false), fx: four(o.fx, fxDefaults) });
     o.steps[BASS] = o.steps[BASS].map(s => s >= K.bassNotes ? s - Math.ceil((s - K.bassNotes + 1) / 12) * 12 : s);    // 0.12 had a third octave
     if (o.xy && !o.xy.types) o.xy = { types: [o.xy.type, -1], newer: 0, mute: o.xy.mute, bars: o.xy.bars, motion: [o.xy.motion, o.xy.motion.map(() => 0)] };   // 0.13 had one effect
+    if (o.bass && o.bass.minor) { o.bass.root = (o.bass.root + 3) % 12; o.bass.minor = false; }                       // up to 0.14 minor keys were listed on their own
     Object.assign(S, o);
     for (const f of S.fx) f.reverb = f.reverb || 0;
     while (S.drums.length < K.numDrums) { const i = S.drums.length; S.drums.push({ name: K.drumNames[i], builtIn: i, level: K.drumLevels[i], tune: 0, steps: Array(S.drums[0].steps.length).fill(-1) }); }

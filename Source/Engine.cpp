@@ -1,6 +1,7 @@
 // Kizami. Copyright (C) 2026 Sakamoto Mahito (坂本真人)
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "Engine.h"
+#include <mutex>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -172,7 +173,7 @@ static Clip::Ptr synthMetal (int type)
     return clip;
 }
 
-Clip::Ptr synthDrum (int type)
+static Clip::Ptr makeDrum (int type)
 {
     if (type == 3 || type == 4 || type >= 8) return synthMetal (type);
     constexpr double rate = 48000.0, tau = juce::MathConstants<double>::twoPi;
@@ -238,6 +239,17 @@ Clip::Ptr synthDrum (int type)
     return clip;
 }
 
+// 内蔵音は一度だけ作り、何個立ち上げても同じものを使い回す。中身は書き換えない
+Clip::Ptr synthDrum (int type)
+{
+    static std::mutex busy;
+    static std::array<Clip::Ptr, numSounds> made;
+    const std::lock_guard<std::mutex> lock (busy);
+    auto& clip = made[(size_t) juce::jlimit (0, (int) numSounds - 1, type)];
+    if (clip == nullptr) clip = makeDrum (type);
+    return clip;
+}
+
 //==============================================================================
 void Engine::Svf::set (float freq, float damping, double rate)
 {
@@ -271,6 +283,8 @@ Engine::Engine()
     for (auto& sc : scopes) for (auto& s : sc.data) s = 0.0f;
     for (auto& track : drumSteps) for (auto& s : track) s = 0;
     for (auto& track : motion) for (auto& m : track) m = 0;
+    for (auto& track : mix) for (auto& m : track) m = 0;
+    for (size_t k = 0; k < numLayers; ++k) { mixHasFader[k] = mixHasMute[k] = takeMute[k] = shownMute[k] = false; mixTouch[k] = mixHeld[k] = 0; takeDb[k] = shownDb[k] = meter[k] = 0.0f; }
     for (int i = 0; i < numDrums; ++i) { drumLevelDb[(size_t) i] = drumDefaultLevels[i]; drumTune[(size_t) i] = 0.0f; }
 }
 
@@ -284,6 +298,8 @@ void Engine::prepare (double sampleRate)
     for (auto& t : drumVoices) for (auto& v : t) v = {};
     for (auto& c : chains) c.prepare (sr);
     for (auto& m : masters) m.prepare (sr);
+    for (auto& m : mixState) m = {};
+    mixCoef = (float) (1.0 - std::exp (-1.0 / (0.004 * sr)));
     freeBeat = 0;
     work.setSize (2 * numLayers, 512);
     quiet.fill (0);
@@ -813,6 +829,77 @@ void Engine::renderDrums (float* l, float* r, int n, const LayerParams& p)
     }
 }
 
+void Engine::refreshMixFlags()
+{
+    const int n = juce::jlimit (1, maxMotionBars, mixBars.load()) * motionPerBar;
+    for (size_t k = 0; k < numLayers; ++k)
+    {
+        bool f = false, m = false;
+        for (int i = 0; i < n; ++i) { const auto v = mix[k][(size_t) i].load(); f |= hasFader (v); m |= hasMute (v); }
+        mixHasFader[k] = f;
+        mixHasMute[k] = m;
+    }
+}
+
+// レイヤーの音量。記録した動きがあればそれに従い、画面で触ったら、タイムラインの終わりまで触ったほうを優先する
+void Engine::mixLayer (int layer, float* l, float* r, int n, const LayerParams& p, const Transport& t, bool rec, bool mixing)
+{
+    const auto k = (size_t) layer;
+    auto& s = mixState[k];
+    const int held = mixHeld[k], touched = mixTouch[k].exchange (0) | held;
+    s.latched = t.running ? s.latched | touched : 0;
+    if (wasMixing && ! mixing) s.latched = held;   // 録音を終えたら、書いた動きを再生する
+    const bool follows = mixHasMute[k] || mixing, moves = t.running && (mixHasFader[k] || follows);
+    const float baseDb = mixing ? takeDb[k].load() : p.volumeDb;
+    const bool baseMute = mixing ? takeMute[k].load() : p.mute;
+    float db = p.volumeDb, target = faderGain (db);
+    bool muted = p.mute;
+    if (s.fresh) { s.gain = target; s.fresh = false; }
+    if (! moves)
+        for (int i = 0; i < n; ++i) { s.gain += (target - s.gain) * mixCoef; l[i] *= s.gain; r[i] *= s.gain; }
+    else
+    {
+        const int total = juce::jlimit (1, maxMotionBars, mixBars.load()) * motionPerBar;
+        const double perPoint = t.barLength / motionPerBar, step = t.bpm / 60.0 / sr / perPoint;
+        const double start = std::llround (t.barStart / t.barLength) * (double) motionPerBar + (t.ppq - t.barStart) / perPoint + 1.0e-7;
+        auto wrap = [total] (juce::int64 i) { return (size_t) (((i % total) + total) % total); };
+        float from = target, to = target;
+        juce::int64 loaded = std::numeric_limits<juce::int64>::min();
+        for (int i = 0; i < n; ++i)
+        {
+            const double at = start + i * step;
+            const auto point = (juce::int64) std::floor (at);
+            if (point != loaded)
+            {
+                loaded = point;
+                auto& cell = mix[k][wrap (point)];
+                if (point != s.lastPoint && wrap (point) == 0) s.latched = held;      // 一巡したら、記録に戻る
+                s.lastPoint = point;
+                if (rec && mixing && s.latched != 0)
+                {
+                    auto v = cell.load();
+                    if (s.latched & mixFader) { v = (v & 0xffff0000u) | packFader (p.volumeDb); mixHasFader[k] = true; }
+                    if (s.latched & mixMute)  { v = (v & 0xffffu) | packMute (p.mute); mixHasMute[k] = true; }
+                    cell = v;
+                    recorded = true;
+                }
+                const auto a = cell.load(), b = mix[k][wrap (point + 1)].load();
+                db = (s.latched & mixFader) ? p.volumeDb : hasFader (a) ? faderOf (a) : baseDb;
+                from = faderGain (db);
+                to = ! (s.latched & mixFader) && hasFader (a) && hasFader (b) ? faderGain (faderOf (b)) : from;
+                muted = (s.latched & mixMute) ? p.mute : hasMute (a) ? muteOf (a) : baseMute;
+            }
+            target = follows && muted ? 0.0f : from + (to - from) * (float) (at - (double) point);
+            s.gain += (target - s.gain) * mixCoef;
+            l[i] *= s.gain;
+            r[i] *= s.gain;
+        }
+    }
+    shownDb[k] = db;
+    shownMute[k] = muted;
+    meter[k] = juce::jmax (meter[k].load(), juce::FloatVectorOperations::findMaximum (l, n), -juce::FloatVectorOperations::findMinimum (l, n), juce::jmax (juce::FloatVectorOperations::findMaximum (r, n), -juce::FloatVectorOperations::findMinimum (r, n)));
+}
+
 void Engine::applyMaster (float* l, float* r, int n, const EngineParams& p, const Transport& t, bool rec)
 {
     const double perSample = t.bpm / 60.0 / sr, samplesPerBeat = 1.0 / perSample;
@@ -824,7 +911,7 @@ void Engine::applyMaster (float* l, float* r, int n, const EngineParams& p, cons
     {
         auto& track = motion[slot];
         const auto& live = p.xy[slot];
-        if (rec && live.type >= 0)                // このブロックで通る点を、今の位置で書き換える
+        if (rec && recordTarget == recordFx && live.type >= 0)                // このブロックで通る点を、今の位置で書き換える
         {
             const auto packed = packXy (live);
             const auto end = (juce::int64) std::floor (start + n * perSample / perPoint);
@@ -887,6 +974,21 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
 
     const bool jumped = ! wasRunning || std::abs (t.ppq - expectedPpq) > 0.01;
     const bool rec = recording.load() && t.running && ! jumped;
+    const bool mixing = recording.load() && recordTarget == recordMix && t.running;
+    // MUTE。動きを記録したレイヤーは、鳴らしたまま音量で消す。だから、途中から戻しても続きが聞こえる
+    std::array<bool, numLayers> silent;
+    for (int k = 0; k < numLayers; ++k)
+    {
+        const bool m = p.at (k).mute && ! mixing && ! mixHasMute[(size_t) k];
+        silent[(size_t) k] = m;
+        if (m && ! mixState[(size_t) k].wasMuted)  // 鳴っているパターンの音も、すぐ止める
+        {
+            if (k == drumLayer) { for (auto& row : drumVoices) for (auto& v : row) if (v.active && ! v.live) v.releasing = true; }
+            else if (k == bassLayer) { for (auto& v : bass.voices) if (v.note < 0) v.releasing = true; }
+            else for (auto& v : samplers[k == sample2Layer ? 1 : 0].voices) if (v.note < 0) v.releasing = true;
+        }
+        mixState[(size_t) k].wasMuted = m;
+    }
     if (! rec) { for (int l : laneLayers) lane (l).takes.fill ({}); drumTakes.fill ({}); }
 
     const bool holding = holdMode.load();          // Click なら、鍵盤を離しても最後まで鳴らす。パッドと同じ
@@ -960,7 +1062,7 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
             {
                 ln.shownStep = idx;
                 const int row = ln.steps[(size_t) idx].load();
-                if (q.mute || row < 0 || abs == ln.skip) return;
+                if (silent[(size_t) layer] || row < 0 || abs == ln.skip) return;
                 int cells = 1;                     // つながっているマスの数
                 while (idx + cells < total && ln.steps[(size_t) (idx + cells)].load() == held) ++cells;
                 if (layer == bassLayer)
@@ -984,7 +1086,7 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
         advance (clocks[drumLayer], drumStepsPerBar, drumBars, [&] (int offset, int idx, int total, double stepLen, juce::int64 abs)
         {
             shownDrumStep = idx;
-            if (p.drums.mute) return;
+            if (silent[drumLayer]) return;
             for (int d = 0; d < numDrums; ++d)
             {
                 const auto& row = drumSteps[(size_t) d];
@@ -1085,12 +1187,23 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
         {
             if (! chains[(size_t) k].firstBlock) for (auto& s : scopes[(size_t) k].data) s.store (0.0f, std::memory_order_relaxed);
             chains[(size_t) k].firstBlock = true;
+            mixLayer (k, wl[k], wr[k], n, p.at (k), t, rec, mixing);         // 音がなくても、フェーダーの動きは記録する
             continue;
         }
-        chains[(size_t) k].process (wl[k], wr[k], n, p.at (k), t, ppqPerSample, scopes[(size_t) k]);
+        auto whole = p.at (k);
+        whole.volumeDb = 0;                        // 音量はフェーダーの段でかける
+        chains[(size_t) k].process (wl[k], wr[k], n, whole, t, ppqPerSample, scopes[(size_t) k]);
+        mixLayer (k, wl[k], wr[k], n, p.at (k), t, rec, mixing);
         juce::FloatVectorOperations::add (l, wl[k], n);
         juce::FloatVectorOperations::add (r, wr[k], n);
     }
+    wasMixing = mixing;
+    if (t.running)
+    {
+        const double bars = juce::jlimit (1, maxMotionBars, mixBars.load()), at = (std::llround (t.barStart / t.barLength) + (t.ppq - t.barStart) / t.barLength) / bars;
+        shownMix = (float) (at - std::floor (at));
+    }
+    else shownMix = -1.0f;
     applyMaster (l, r, n, p, t, rec);
     auto limit = [this] (float x)                  // 重なって大きくなりすぎた山だけを丸める
     {

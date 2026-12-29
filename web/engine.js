@@ -561,15 +561,51 @@ K.master = sr => {
   };
 };
 
+// ---- the mixer: one fader and one mute per layer, and their recorded moves. The same sums as Engine::mixLayer ----
+// One recorded point: the low 16 bits hold the fader (0 is none), the bits above the mute (0 none, 1 on, 2 muted)
+K.faderLow = -36; K.faderHigh = 12; K.FADER = 1; K.MUTE = 2;
+K.faderGain = db => db <= K.faderLow + 0.05 ? 0 : Math.pow(10, db / 20);
+K.withFader = (v, db) => (v & ~0xffff) + 1 + Math.round(clamp((db - K.faderLow) / (K.faderHigh - K.faderLow), 0, 1) * 16383);
+K.withMute = (v, m) => (v & 0xffff) + (m ? 131072 : 65536);
+K.hasFader = v => (v & 0xffff) > 0; K.hasMute = v => v >= 65536; K.muteOf = v => v >= 131072;
+K.faderOf = v => K.faderLow + (K.faderHigh - K.faderLow) * ((v & 0xffff) - 1) / 16383;
+K.mixLane = rate => {
+  const coef = 1 - Math.exp(-1 / (0.004 * rate)), s = { track: null, hasFader: false, hasMute: false, db: 0, mute: false, baseDb: 0, baseMute: false, mixing: false, held: 0, latched: 0, stale: true };
+  let g = -1, last = -1, from = 1, to = 1, muted = false;
+  s.next = pos => {                            // pos counts points; below 0 the loop is standing still
+    let target;
+    if (pos < 0) s.latched = 0;
+    if (pos < 0 || !s.track || !(s.hasFader || s.hasMute || s.mixing)) target = K.faderGain(s.db);
+    else {
+      const k = Math.floor(pos), n = s.track.length;
+      if (k !== last || s.stale) {
+        const i = k % n;
+        if (k !== last && i === 0) s.latched = s.held;          // back at the start: the recording takes over again
+        last = k; s.stale = false;
+        if (s.mixing && s.latched) { if (s.latched & 1) { s.track[i] = K.withFader(s.track[i], s.db); s.hasFader = true; } if (s.latched & 2) { s.track[i] = K.withMute(s.track[i], s.mute); s.hasMute = true; } }
+        const a = s.track[i], b = s.track[(i + 1) % n], own = s.latched & 1;
+        from = K.faderGain(own ? s.db : K.hasFader(a) ? K.faderOf(a) : s.baseDb);
+        to = !own && K.hasFader(a) && K.hasFader(b) ? K.faderGain(K.faderOf(b)) : from;
+        muted = s.latched & 2 ? s.mute : K.hasMute(a) ? K.muteOf(a) : s.baseMute;
+      }
+      target = (s.hasMute || s.mixing) && muted ? 0 : from + (to - from) * (pos - k);
+    }
+    if (g < 0) g = target;
+    return g += (target - g) * coef;
+  };
+  return s;
+};
+
 K.limit = x => { const a = Math.abs(x); return a <= 0.85 ? x : Math.sign(x) * (0.85 + 0.149 * Math.tanh((a - 0.85) / 0.149)); };
 // Layers may have different lengths: each repeats until the longest common loop is full
 // xy: { motion, held }, one entry of each for the left and the right effect, with the length of the loop in bars. Two laps again, so the tails wrap round
-K.mix = (layers, N, xy, bars, rate) => {
+K.mix = (layers, N, xy, bars, rate, mix) => {
+  const lanes = layers.map(y => { if (!y.level) return null; const s = K.mixLane(rate), t = mix && mix[y.layer]; Object.assign(s, y.level, { baseDb: y.level.db, baseMute: y.level.mute }); if (t) Object.assign(s, { track: t.slice(), hasFader: t.some(K.hasFader), hasMute: t.some(K.hasMute) }); return s; });
   const L = new Float32Array(N), R = new Float32Array(N), fx = xy ? xy.motion.map((m, k) => ({ run: K.master(rate), read: K.motionReader(m), held: xy.held[k] })) : [];
   let peak = 0;
-  for (let i = xy ? -N : 0; i < N; i++) {
+  for (let i = xy || mix ? -N : 0; i < N; i++) {
     let l = 0, r = 0;
-    for (const y of layers) { const k = (i + N) % y.L.length; l += y.L[k]; r += y.R[k]; }
+    for (let j = 0; j < layers.length; j++) { const y = layers[j], k = (i + N) % y.L.length, v = lanes[j] ? lanes[j].next((i + N) / N * bars * K.motionPerBar + 1e-7) : 1; l += y.L[k] * v; r += y.R[k] * v; }
     if (xy) { const at = (i + N) / N * bars; for (const f of fx) { const w = f.run(l, r, f.held || f.read(at * K.motionPerBar + 1e-7), at * 4, N / bars / 4); l = w[0]; r = w[1]; } }
     if (i < 0) continue;
     peak = Math.max(peak, Math.abs(l), Math.abs(r));
@@ -633,7 +669,7 @@ if (typeof importScripts === 'function') {
       return;
     }
     const { cfg, rate } = m, bar = Math.max(1, Math.round(240 / cfg.bpm * rate)), out = [];
-    const part = (name, id, c, make) => { const full = { ...c, total: c.bars * c.per, beats: c.bars * 4, dry: !!m.live }, tag = m.type === 'export' ? 'x' : ''; out.push(layer(tag + name, JSON.stringify([rate, bar, id, full]), () => make(full, c.bars * bar))); };
+    const part = (name, id, c, make) => { const full = { ...c, fx: { ...c.fx, output: 0 }, total: c.bars * c.per, beats: c.bars * 4, dry: !!m.live }, tag = m.type === 'export' ? 'x' : ''; const o = layer(tag + name, JSON.stringify([rate, bar, id, full]), () => make(full, c.bars * bar)); out.push({ L: o.L, R: o.R, layer: name, level: cfg.levels[name] }); };
     const live = cfg.layers.map((c, l) => c && (l === K.DRUM || l === K.BASS || clips[l ? 1 : 0]) ? c : null);
     live.forEach((c, l) => {
       const k = l === K.SAMPLE2 ? 1 : 0;
@@ -644,7 +680,7 @@ if (typeof importScripts === 'function') {
       postMessage({ type: 'loop', id: m.id, bar, parts }, parts.flatMap(p => p.L ? [p.L.buffer, p.R.buffer] : []));
       return;
     }
-    const a = K.mix(out, cfg.bars * bar, cfg.xy, cfg.bars, rate);
+    const a = K.mix(out, cfg.bars * bar, cfg.xy, cfg.bars, rate, cfg.mix);
     if (m.type === 'export') {
       for (let l = 0; l < K.numLayers; l++) delete cache['x' + l];
       let file = null;
@@ -660,17 +696,19 @@ if (typeof importScripts === 'function') {
 if (typeof registerProcessor === 'function') registerProcessor('kizami-fx', class extends AudioWorkletProcessor {
   constructor(o) {
     super();
-    this.layers = o.processorOptions.fx.map(p => ({ fx: K.chain(sampleRate, p, true), L: new Float32Array(128), R: new Float32Array(128), quiet: Infinity }));
+    this.layers = o.processorOptions.fx.map(p => ({ fx: K.chain(sampleRate, { ...p, output: 0 }, true), lane: Object.assign(K.mixLane(sampleRate), { db: p.output, baseDb: p.output }), L: new Float32Array(128), R: new Float32Array(128), quiet: Infinity }));
     this.clock = null; this.next = null;
     this.masters = [0, 1].map(() => ({ run: K.master(sampleRate), xy: { type: -1, x: 0.5, y: 0.5 }, read: null })); this.beat = 0; this.bar = 2;
     this.bass = []; this.tune = 1;                // bass notes played by hand
     const heard = p => { this.tune = tuneOf(p[K.BASS]); };
     heard(o.processorOptions.fx);
     this.port.onmessage = ({ data: m }) => {
-      if (m.fx) { m.fx.forEach((p, i) => this.layers[i].fx.set(p)); heard(m.fx); }
+      if (m.fx) { m.fx.forEach((p, i) => this.layers[i].fx.set({ ...p, output: 0 })); heard(m.fx); }
       if (m.xy) m.xy.forEach((p, k) => { this.masters[k].xy = p; });
       if (m.tempo) this.bar = m.tempo;
       if ('motion' in m) this.masters.forEach((f, k) => { f.read = m.motion && K.motionReader(m.motion[k]); });
+      if (m.mix) m.mix.forEach((q, i) => { const s = this.layers[i].lane, was = s.mixing, { touch, ...rest } = q; Object.assign(s, rest); s.latched = was && !s.mixing ? s.held : s.latched | touch | s.held; s.stale = true; });
+      if ('meters' in m) this.meters = m.meters;
       if (m.off || m.note) for (const v of this.bass) v.left = 0;
       if (m.note) this.bass.push({ voice: K.bassVoice(m.note.sound, K.bassLowest + m.note.pitch, sampleRate), left: m.note.time < 0 ? Infinity : Math.round(m.note.time * sampleRate), env: 0 }); if ('clock' in m) { if (!m.clock) this.clock = null; this.next = m.clock; }
     };
@@ -683,15 +721,17 @@ if (typeof registerProcessor === 'function') registerProcessor('kizami-fx', clas
       const x = inputs[k], played = k === K.BASS && this.bass.length > 0;
       if (x && x.length) { y.quiet = 0; y.L.set(x[0]); y.R.set(x[1] || x[0]); }
       else if (played) { y.quiet = 0; y.L.fill(0); y.R.fill(0); }
-      else { if ((y.quiet += 128) > 6 * sampleRate) return; y.L.fill(0); y.R.fill(0); }      // rest once the tail is over
+      else { if ((y.quiet += 128) > 6 * sampleRate && !y.lane.mixing) return; y.L.fill(0); y.R.fill(0); }      // rest once the tail is over
       if (played) {
         const up = 1 / (0.003 * sampleRate), down = 1 / (0.012 * sampleRate);
         for (const v of this.bass) for (let i = 0; i < 128; i++) { v.env = Math.min(1, v.env + (v.left-- > 0 ? up : -down)); if (v.env <= 0) { v.over = true; break; } const s = v.voice.tick(this.tune) * v.env; y.L[i] += s; y.R[i] += s; }
         this.bass = this.bass.filter(v => !v.over);
       }
       y.fx.run(y.L, y.R, 128, c ? (now - c.t0) / c.bar * 4 : 0, c ? 4 / c.bar / sampleRate : 0, !!c);
-      for (let i = 0; i < l.length; i++) { l[i] += y.L[i]; if (r !== l) r[i] += y.R[i]; }
+      const step = c ? K.motionPerBar / c.bar / sampleRate : 0, start = c ? (now - c.t0) / c.bar * K.motionPerBar + 1e-7 : -1;
+      for (let i = 0; i < l.length; i++) { const v = y.lane.next(c ? start + i * step : -1), a = y.L[i] * v, b = y.R[i] * v; l[i] += a; if (r !== l) r[i] += b; y.peak = Math.max(y.peak || 0, a, -a, b, -b); }
     });
+    if (this.meters && (this.tick = (this.tick || 0) + 1) % 12 === 0) { this.port.postMessage(this.layers.map(y => y.peak || 0)); for (const y of this.layers) y.peak = 0; }
     const pads = inputs[K.numLayers];            // pads arrive here with their own effects already on
     if (pads && pads.length) for (let i = 0; i < l.length; i++) { l[i] += pads[0][i]; if (r !== l) r[i] += (pads[1] || pads[0])[i]; }
     const bar = c ? c.bar : this.bar, beats = 4 / bar / sampleRate, start = c ? (now - c.t0) / bar * 4 : this.beat;

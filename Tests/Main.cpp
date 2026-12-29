@@ -642,7 +642,7 @@ int main (int argc, char** argv)
             }
             KizamiProcessor w; w.setRateAndBufferSizeDetails (48000, 480); w.layer = bassLayer;
             for (auto* id : { "b_pump", "b_volume" }) set (w, id, 0);
-            check (w.isPatternEmpty (bassLayer) && w.isPatternEmpty (sample2Layer) && w.getBass().root == 9 && w.getBass().minor, "Bass and Sample2 start empty, key of A minor");
+            check (w.isPatternEmpty (bassLayer) && w.isPatternEmpty (sample2Layer) && w.getBass().root == 0 && ! w.getBass().minor, "Bass and Sample2 start empty, key of C major");
             for (int i = 0; i < 16; i += 4) w.setStep (i + 2, 9, bassLayer);
             for (int snd = 0; snd < numBassSounds; ++snd)
             {
@@ -663,16 +663,21 @@ int main (int argc, char** argv)
             }
             // キー
             {
-                P::BassSettings am, cm { 1, 0, true, false }, c { 1, 0, false, false }, all = am; all.allNotes = true;
+                P::BassSettings am { 1, 9, true, false }, cm { 1, 0, true, false }, c { 1, 0, false, false }, all = am; all.allNotes = true;
                 check (w.bassRows (false).size() == 14 && P::noteName (9) == "A0" && P::inKey (am, 9) && ! P::inKey (am, 10), "14 notes in the key, 24 in all");
                 check (P::moveToKey (9, am, cm) == 12 && P::moveToKey (12, am, cm) == 15 && P::moveToKey (0, c, am) >= 0, "notes keep their degree when the key changes");
                 bool in = true; for (int root = 0; root < 12; ++root) for (bool minor : { false, true }) for (int n : w.bassRows (false)) { P::BassSettings to { 1, root, minor, false }; const int m = P::moveToKey (n, w.getBass(), to); in &= m >= 0 && m < bassNotes && P::inKey (to, m); }
                 check (in, "every note stays in the key and in range, for 24 keys");
-                w.clearSteps (bassLayer); w.setStep (0, 9, bassLayer); auto b = w.getBass(); b.root = 0; w.setBass (b);
-                check (w.engine.bass.steps[0] == 12, "changing the key moves the line"); w.undoSteps(); check (w.engine.bass.steps[0] == 9 && w.getBass().root == 9, "undo restores key and notes");
+                w.clearSteps (bassLayer); w.setStep (0, 9, bassLayer); auto b = w.getBass(); b.root = 3; w.setBass (b);
+                check (w.engine.bass.steps[0] == 12, "changing the key moves the line"); w.undoSteps(); check (w.engine.bass.steps[0] == 9 && w.getBass().root == 0, "undo restores key and notes");
                 b = w.getBass(); b.allNotes = true; w.setBass (b); check (w.bassRows (false).size() == 24, "all notes"); w.undoSteps();
                 bool ok = true; for (int k = 0; k < 200; ++k) { w.shuffle (bassLayer); for (int i = 0; i < 16; ++i) { const int n = w.engine.bass.steps[(size_t) i]; ok &= n < 0 || P::inKey (w.getBass(), n); } }
                 check (ok, "bass shuffle stays in the key");
+            }
+            {
+                juce::StringArray names; for (int i = 0; i < 12; ++i) names.add (P::keyName (i));
+                check (names.joinIntoString (", ") == "C major (A minor), Db major (Bb minor), D major (B minor), Eb major (C minor), E major (C# minor), F major (D minor), Gb major (Eb minor), G major (E minor), Ab major (F minor), A major (F# minor), Bb major (G minor), B major (G# minor)", names.joinIntoString (", "));
+                check (P::noteName (3, 3) == "Eb0" && P::noteName (6, 7) == "F#0" && P::noteName (10, 5) == "Bb0", "notes are spelt like the key");
             }
             // Sample2 は Sample と独立
             KizamiProcessor q; q.setRateAndBufferSizeDetails (48000, 480); q.prepareToPlay (48000, 480);
@@ -767,7 +772,7 @@ int main (int argc, char** argv)
                 e.prepareToPlay (48000, 480); h.playing = false; touch (e, xySlicer, 0.5f, 0.9f); const float s0 = run (e, h, 2, 480).getMagnitude (0, 40000); check (s0 < 1.0e-6f, "silence stays silent " + juce::String (juce::Decibels::gainToDecibels (s0, -300.0f), 0) + " dB");
             }
             // 記録
-            P m; fill (m); h.playing = true; h.ppq = 0; m.setRecording (true); m.engine.recording = true;
+            P m; fill (m); h.playing = true; h.ppq = 0; m.xyView = true; m.setRecording (true); m.engine.recording = true;
             run (m, h, 1, 480); juce::AudioBuffer<float> live (2, 0);
             for (int i = 0; i < 100; ++i) { touch (m, xyFilter, 0.5f - 0.004f * (float) i, 0.5f); run (m, h, 0.02, 480); }
             set (m, "xy_on", 0); run (m, h, 0.9, 480); m.setRecording (false);
@@ -804,6 +809,50 @@ int main (int argc, char** argv)
             u.setMotionBars (2); u.xyView = true; touch (u, xyFilter, 0.24f, 0.62f); h.playing = false; run (u, h, 0.2, 480); shot (u, dir.getChildFile ("xy.png")); set (u, "xy2_effect", xyLoop); set (u, "xy2_x", 0.55f); set (u, "xy2_y", 0.7f); set (u, "xy2_on", 1); h.playing = true; h.ppq = 2.5; run (u, h, 0.2, 480); shot (u, dir.getChildFile ("xy2.png"));
             h.playing = true; set (u, "xy_on", 0); set (u, "xy2_on", 0); run (u, h, 8, 480); { const double t0 = juce::Time::getMillisecondCounterHiRes(); run (u, h, 40, 480); std::cout << "      load with moves " << juce::String ((juce::Time::getMillisecondCounterHiRes() - t0) / 20000 * 100, 2) << " % of one core" << std::endl; }
             for (int cut : { 9, 700, (int) st.getSize() / 2 }) u.setStateInformation (st.getData(), cut);
+            h.playing = false; h.bpm = keepBpm; h.num = keepNum;
+        }
+
+        // ミックス画面
+        {
+            using P = KizamiProcessor; using namespace kizami;
+            const double keepBpm = h.bpm; const int keepNum = h.num; h.bpm = 120; h.num = 4;
+            auto diff = [] (const juce::AudioBuffer<float>& x, const juce::AudioBuffer<float>& y, int from = 0, int to = 1 << 30) { float d = 0; for (int i = from; i < juce::jmin (to, x.getNumSamples(), y.getNumSamples()); ++i) d = juce::jmax (d, std::abs (x.getSample (0, i) - y.getSample (0, i))); return d; };
+            auto fill = [&] (P& w) { w.setRateAndBufferSizeDetails (48000, 480); w.prepareToPlay (48000, 480); for (int i = 0; i < 16; i += 2) { w.setDrumStep (3, i, true); w.setStep (i, 9, bassLayer); } for (auto* id : { "b_pump", "d_pump" }) set (w, id, 0); };
+            auto play = [&] (P& w, int block, double beats) { w.prepareToPlay (48000, block); h.playing = true; h.ppq = 0; auto o = run (w, h, beats, block); return o; };
+            P w; fill (w); const auto plain = play (w, 480, 8);
+            set (w, "d_mute", 1); const auto bassOnly = play (w, 480, 8); set (w, "d_mute", 0); set (w, "b_mute", 1); const auto drumsOnly = play (w, 480, 8); set (w, "b_mute", 0);
+            set (w, "d_volume", -36); check (diff (play (w, 480, 8), bassOnly) < 1.0e-4f, "the bottom of a fader is silence"); set (w, "d_volume", -3);
+            {   // 途中で MUTE すると、鳴っているパターンの音もすぐ止まる
+                P k; k.setRateAndBufferSizeDetails (48000, 480); k.prepareToPlay (48000, 480); k.setDrumStep (8, 0, true); h.playing = true; h.ppq = 0; run (k, h, 0.5, 480); set (k, "d_mute", 1); run (k, h, 0.2, 480); check (run (k, h, 0.5, 480).getMagnitude (0, 0, 9000) < 1.0e-3f, "MUTE cuts a ringing cymbal");
+            }
+            // 記録: 2小節のうち、2拍目でドラムを消し、5拍目で戻す。ベースは4拍目から下げていく
+            w.setMixBars (2); w.mixView = true; h.playing = true; h.ppq = 0; w.setRecording (true); w.preview = false;
+            run (w, h, 1, 480); set (w, "d_mute", 1); w.touchMix (drumLayer, mixMute); run (w, h, 2, 480);
+            w.engine.mixHeld[bassLayer] = mixFader; for (int i = 0; i < 50; ++i) { set (w, "b_volume", -3.0f - 0.66f * (float) i); run (w, h, 0.02, 480); } w.engine.mixHeld[bassLayer] = 0;
+            set (w, "d_mute", 0); w.touchMix (drumLayer, mixMute); run (w, h, 3.98, 480);
+            run (w, h, 0.5, 480);                  // 一巡したら、触っていない扱いに戻る
+            w.setRecording (false);
+            auto val = [&] (const char* id) { return w.params.getRawParameterValue (id)->load(); };
+            check (std::abs (val ("b_volume") + 3) < 0.11f && val ("d_mute") < 0.5f, "after Rec the faders are back where they were");
+            check (w.engine.mix[drumLayer][10] == 0 && muteOf (w.engine.mix[drumLayer][40]) && hasMute (w.engine.mix[drumLayer][120]) && ! muteOf (w.engine.mix[drumLayer][120]) && ! hasFader (w.engine.mix[drumLayer][120]) && w.engine.mix[bassLayer][60] == 0 && std::abs (faderOf (w.engine.mix[bassLayer][190]) + 35.3f) < 0.3f && w.engine.mix[sampleLayer][100] == 0, "Rec writes only what was touched, to the end of the timeline");
+            const auto moved = play (w, 480, 8), other = play (w, 333, 8);
+            check (diff (moved, plain, 0, 23000) < 1.0e-4f && diff (moved, bassOnly, 26000, 71000) < 2.0e-3f && diff (moved, drumsOnly, 110000, 190000) < 0.02f, "mute and fader moves play back, " + juce::String (diff (moved, bassOnly, 26000, 71000), 5) + " " + juce::String (diff (moved, drumsOnly, 110000, 190000), 5));
+            check (diff (moved, other) < 2.0e-3f, "block size independent, diff " + juce::String (diff (moved, other), 6));
+            {   // 再生中に触ると、その場では触ったほうが勝ち、一巡すると記録に戻る
+                P k; fill (k); k.applyPattern (w.getPattern()); k.prepareToPlay (48000, 480); h.playing = true; h.ppq = 0; run (k, h, 1.5, 480); check (k.engine.shownMute[drumLayer], "the mute shows"); k.touchMix (drumLayer, mixMute); run (k, h, 0.3, 480); check (! k.engine.shownMute[drumLayer], "a click takes over"); run (k, h, 7.7, 480); check (k.engine.shownMute[drumLayer], "the recording returns after the loop");
+            }
+            juce::MemoryBlock st; w.getStateInformation (st); P u; u.setRateAndBufferSizeDetails (48000, 480); u.setStateInformation (st.getData(), (int) st.getSize());
+            check (u.getPattern() == w.getPattern() && diff (play (u, 480, 8), moved) < 1.0e-5f, "mix moves are saved and restored");
+            check (u.getExportInfo().bars == 2, "export covers the mix timeline");
+            const auto f = dir.getChildFile ("mix.wav"); u.exportAudio (f, { false, 24, 320, 48000, 1 }); for (int i = 0; i < 400 && u.exportState == P::ExportState::busy; ++i) pump (25);
+            { std::unique_ptr<juce::AudioFormatReader> rd (u.formats.createReaderFor (f)); juce::AudioBuffer<float> x (2, rd != nullptr ? (int) rd->lengthInSamples : 1); if (rd != nullptr) rd->read (&x, 0, x.getNumSamples(), 0, true, true); const auto two = play (u, 480, 16); juce::AudioBuffer<float> second (2, 192000); for (int c = 0; c < 2; ++c) second.copyFrom (c, 0, two, c, 192000, 192000); check (x.getNumSamples() == 192000 && diff (x, second) < 2.0e-3f, "export includes the mix, diff " + juce::String (diff (x, second), 6)); }
+            u.setMixBars (32); u.setMotionBars (32); check (u.engine.mixBars == 32 && u.engine.mix[drumLayer][40 + 192 * 15] == u.engine.mix[drumLayer][40] && u.getExportInfo().bars == 32, "32 bars"); { juce::MemoryBlock big; u.getStateInformation (big); P v; v.setStateInformation (big.getData(), (int) big.getSize()); check (v.getPattern() == u.getPattern(), "32 bars saved, " + juce::String ((int) big.getSize() / 1024) + " KB"); }
+            u.undoSteps(); u.undoSteps(); check (u.engine.mixBars == 2, "undo length"); u.clearMix(); check (u.isMixEmpty() && diff (play (u, 480, 8), plain) < 1.0e-4f, "Clear"); u.undoSteps(); check (! u.isMixEmpty(), "undo Clear"); w.undoSteps(); check (w.isMixEmpty() && w.engine.mixBars == 2, "undo removes the take");
+            // 画面
+            u.mixView = true; h.playing = true; h.ppq = 5.2; run (u, h, 0.1, 480); shot (u, dir.getChildFile ("mix.png")); u.mixView = false;
+            u.xyView = true; set (u, "xy_effect", numXy); set (u, "xy2_effect", numXy); shot (u, dir.getChildFile ("fx_none.png")); u.setMotionBars (32); shot (u, dir.getChildFile ("fx_32.png")); u.xyView = false;
+            u.padView = true; u.layer = drumLayer; h.ppq = 1.2; u.setRecording (true); run (u, h, 0.1, 480); shot (u, dir.getChildFile ("pads_rec.png")); u.setRecording (false); u.preview = false;
+            { auto b = u.getBass(); b.root = 3; u.setBass (b); } u.layer = bassLayer; u.padView = false; shot (u, dir.getChildFile ("bass_eb.png"));
             h.playing = false; h.bpm = keepBpm; h.num = keepNum;
         }
 

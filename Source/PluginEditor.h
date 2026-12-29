@@ -281,6 +281,46 @@ private:
     float playing = -1;
 };
 
+// パッドの録音中に出すタイムライン
+class PadTimeline : public juce::Component
+{
+public:
+    explicit PadTimeline (KizamiProcessor& p) : proc (p) { setInterceptsMouseClicks (false, false); }
+    void tick();
+    void paint (juce::Graphics&) override;
+private:
+    KizamiProcessor& proc;
+    int shown = -1;
+};
+
+// レイヤーごとのフェーダーと MUTE。下は、その動きを記録したタイムライン
+class MixView : public juce::Component
+{
+public:
+    explicit MixView (KizamiProcessor& p) : proc (p) {}
+    ~MixView() override { release(); }
+    void tick();
+    void paint (juce::Graphics&) override;
+    void mouseDown (const juce::MouseEvent&) override;
+    void mouseDrag (const juce::MouseEvent&) override;
+    void mouseUp (const juce::MouseEvent& e) override { release (e.source.getIndex()); }
+    void mouseDoubleClick (const juce::MouseEvent&) override;
+    void mouseWheelMove (const juce::MouseEvent&, const juce::MouseWheelDetails&) override;
+    void release (int source = -1);
+private:
+    static constexpr int timeline = 122;
+    struct Drag { int strip; float offset; };
+    juce::RangedAudioParameter* param (int strip, const char* id) const;
+    juce::Rectangle<float> strip (int) const, track (int) const, muteArea (int) const;
+    float yOf (int strip, float db) const;
+    void setDb (int strip, float db);
+    KizamiProcessor& proc;
+    std::map<int, Drag> drags;                     // 指ごとの、つかんでいるフェーダー
+    std::array<float, kizami::numLayers> shownDb {}, levels {};
+    std::array<bool, kizami::numLayers> shownMute {};
+    float playing = -1;
+};
+
 // 書き出しの設定。外側をクリックすると閉じる
 class ExportPanel : public juce::Component
 {
@@ -351,7 +391,7 @@ private:
     {
         void paint (juce::Graphics&) override;
         void paintOverChildren (juce::Graphics&) override;
-        bool dragOver = false, padHint = false, xy = false;
+        bool dragOver = false, padHint = false, xy = false, mix = false;
         juce::String title, hint, gridHint, high, low;
         juce::Image logo;
         int layer = 0;
@@ -375,8 +415,12 @@ private:
     PadGrid pads;
     FilterView filter;
     XyPad xyPad;
+    MixView mixView;
+    PadTimeline padTimeline;
+    void fillBars();
+    bool longBars = false;                          // 小節数の選択肢。FX とミックスは 32 まで
     std::array<juce::TextButton, kizami::numXy> xyButtons;
-    void setView (bool pads, bool xy);
+    void setView (bool pads, bool xy, bool mix = false);
     void chooseXy (int effect);
     int newerSlot = 0;                              // あとから選んだ側
     ExportPanel exportPanel;
@@ -385,7 +429,7 @@ private:
     juce::ComboBox slicesBox, barsBox, stepsBox, bassBox, keyBox;
     juce::TextButton open, about, exportButton, play, zoomIn, zoomOut, even, snap, shuffle, undo, redo, clear, mute,
                      sampleTab, sample2Tab, bassTab, drumTab, allNotes, soundButton, loadButton, linkButton,
-                     stepsTab, padsTab, xyTab, rec, click, hold, xyHold;
+                     stepsTab, padsTab, xyTab, mixTab, rec, click, hold, xyHold;
     std::unique_ptr<juce::AudioProcessorValueTreeState::ButtonAttachment> muteAtt;
     std::array<Knob, 5> knobs;
     juce::Slider fine { juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight };

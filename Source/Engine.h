@@ -89,8 +89,19 @@ juce::String xyDescribeX (int type, double x);     // 画面に出す値
 juce::String xyDescribeY (int type, double y);
 juce::uint32 packXy (const XyPoint&);              // 指の動きは1点を32ビットに詰めて覚える
 XyPoint unpackXy (juce::uint32);
-constexpr int motionPerBar = 96, maxMotionBars = maxBars, maxMotion = maxMotionBars * motionPerBar;
+constexpr int motionPerBar = 96, maxMotionBars = 32, maxMotion = maxMotionBars * motionPerBar;
 constexpr int xySlots = 2;                        // 同時に2つまで。左右に並べる
+
+// ---- ミックス画面。フェーダーと MUTE の動きの1点。0 = 記録なし ----
+constexpr float faderLow = -36.0f, faderHigh = 12.0f;                 // いちばん下は無音
+enum MixBits { mixFader = 1, mixMute = 2 };
+inline float faderGain (float db) { return db <= faderLow + 0.05f ? 0.0f : std::pow (10.0f, db / 20.0f); }
+inline juce::uint32 packFader (float db) { return 1u + (juce::uint32) juce::roundToInt (juce::jlimit (0.0f, 1.0f, (db - faderLow) / (faderHigh - faderLow)) * 16383.0f); }
+inline juce::uint32 packMute (bool m) { return m ? 2u << 16 : 1u << 16; }
+inline bool hasFader (juce::uint32 v) { return (v & 0xffffu) != 0; }
+inline bool hasMute (juce::uint32 v) { return (v >> 16) != 0; }
+inline float faderOf (juce::uint32 v) { return faderLow + (faderHigh - faderLow) * (float) ((v & 0xffffu) - 1u) / 16383.0f; }
+inline bool muteOf (juce::uint32 v) { return (v >> 16) == 2u; }
 
 struct EngineParams
 {
@@ -179,6 +190,20 @@ public:
     std::atomic<int> motionBars { 1 };
     std::array<std::atomic<juce::uint32>, xySlots> shownXy { 0u, 0u };      // 今かかっている位置
     std::atomic<float> shownMotion { -1.0f };     // 記録の中の再生位置 0..1
+
+    // ---- ミックス画面で記録した、レイヤーごとの動き ----
+    std::array<std::array<std::atomic<juce::uint32>, maxMotion>, numLayers> mix;
+    std::atomic<int> mixBars { 1 };
+    void refreshMixFlags();                       // mix を書き換えたあとに呼ぶ
+    std::array<std::atomic<bool>, numLayers> mixHasFader, mixHasMute;
+    std::array<std::atomic<int>, numLayers> mixTouch, mixHeld;           // 画面で動かした・つかんでいる (MixBits)
+    std::array<std::atomic<float>, numLayers> takeDb;                    // 録音を始める前の値。触っていない所はこれで鳴らす
+    std::array<std::atomic<bool>, numLayers> takeMute;
+    std::array<std::atomic<float>, numLayers> shownDb, meter;            // 今の音量と、出ている音の大きさ
+    std::array<std::atomic<bool>, numLayers> shownMute;
+    std::atomic<float> shownMix { -1.0f };        // 記録の中の再生位置 0..1
+    enum RecordTarget { recordNotes, recordFx, recordMix };
+    std::atomic<int> recordTarget { recordNotes };       // Rec で何を書き込むか。音はどの画面でも書き込む
 
     // ---- パッド ----
     void pad (int layer, int row, bool down);     // 画面スレッドから。鳴らす / 指を離す
@@ -342,6 +367,11 @@ public:                                            // 単体で試せるよう�
     std::array<Master, xySlots> masters;          // 左のエフェクトのあとに、右のエフェクト
 
 private:
+    struct MixState { int latched = 0; juce::int64 lastPoint = -1; float gain = 1; bool fresh = true, wasMuted = false; };
+    std::array<MixState, numLayers> mixState;
+    float mixCoef = 0.005f;
+    bool wasMixing = false;
+    void mixLayer (int layer, float* l, float* r, int n, const LayerParams&, const Transport&, bool rec, bool mixing);
     double freeBeat = 0;                          // 止まっている間も、XY の拍は進める
     void applyMaster (float* l, float* r, int n, const EngineParams&, const Transport&, bool rec);
 };

@@ -18,6 +18,7 @@ Kizami is a beta. It passes its own tests and pluginval at strictness 8, but has
 - Sample2, a second recording with its own cuts, pattern and effects
 - Bass layer with four built-in sounds (Sub, Saw, Pluck, Acid) over two octaves, by key or with all twelve notes
 - FX page: play up to two of Filter, Slicer, Loop, Reverb, Delay, Flanger and Crush on the whole mix with your fingers, and record the moves on a timeline
+- Mixer with a fader, a meter and a mute for every layer. Moves can be recorded on a timeline of up to 32 bars
 - Twelve built-in drum sounds, all synthesised, or load your own
 - Playable pads that record into the pattern (Click or Hold)
 - Drive, low pass, high pass, reverb, pump and output for each layer

@@ -215,9 +215,19 @@ void KizamiProcessor::setRecording (bool on)
     if (on)
     {
         pushUndo();                                // Undo で、録音したぶんをまとめて消せる
+        const auto p = readParams();
+        for (int l = 0; l < numLayers; ++l) { engine.takeDb[(size_t) l] = p.at (l).volumeDb; engine.takeMute[(size_t) l] = p.at (l).mute; }
+        engine.recordTarget = mixView ? Engine::recordMix : xyView ? Engine::recordFx : Engine::recordNotes;
         if (! hostPlaying) preview = true;         // 止まっていたら再生も始める
     }
     engine.recording = on;
+    if (! on && engine.recordTarget == Engine::recordMix)      // 動きは記録に残ったので、つまみは録音前の位置へ戻す
+        for (int l = 0; l < numLayers; ++l)
+        {
+            auto put = [&] (const char* id, float v) { auto* q = params.getParameter (prefix[l] + juce::String (id)); v = q->convertTo0to1 (v); if (q->getValue() != v) q->setValueNotifyingHost (v); };
+            put ("volume", engine.takeDb[(size_t) l]);
+            put ("mute", engine.takeMute[(size_t) l] ? 1.0f : 0.0f);
+        }
     dirty = true;
 }
 
@@ -239,6 +249,34 @@ void KizamiProcessor::setMotionBars (int n)
         for (size_t i = 0; i < track.size(); ++i) track[i] = old[i % old.size()];
     }
     applyPattern (p);
+}
+
+void KizamiProcessor::setMixBars (int n)
+{
+    if (n == engine.mixBars) return;
+    pushUndo();
+    auto p = getPattern();
+    for (auto& track : p.mix)
+    {
+        const auto old = track;
+        track.resize ((size_t) (juce::jlimit (1, maxMotionBars, n) * motionPerBar));
+        for (size_t i = 0; i < track.size(); ++i) track[i] = old[i % old.size()];
+    }
+    applyPattern (p);
+}
+
+void KizamiProcessor::clearMix()
+{
+    pushUndo();
+    for (auto& track : engine.mix) for (auto& m : track) m = 0;
+    engine.refreshMixFlags();
+    dirty = true;
+}
+
+bool KizamiProcessor::isMixEmpty() const
+{
+    for (size_t l = 0; l < numLayers; ++l) if (engine.mixHasFader[l] || engine.mixHasMute[l]) return false;
+    return true;
 }
 
 void KizamiProcessor::clearMotion()
@@ -419,6 +457,11 @@ KizamiProcessor::Pattern KizamiProcessor::getPattern() const
         p.motion[k].resize ((size_t) (engine.motionBars * motionPerBar));
         for (size_t i = 0; i < p.motion[k].size(); ++i) p.motion[k][i] = engine.motion[k][i];
     }
+    for (size_t k = 0; k < numLayers; ++k)
+    {
+        p.mix[k].resize ((size_t) (engine.mixBars * motionPerBar));
+        for (size_t i = 0; i < p.mix[k].size(); ++i) p.mix[k][i] = engine.mix[k][i];
+    }
     return p;
 }
 
@@ -438,6 +481,9 @@ static void copyPattern (Engine& e, KizamiProcessor::Pattern p)
     e.drumStepsPerBar = p.perBar[drumLayer];
     for (size_t k = 0; k < xySlots; ++k) for (size_t i = 0; i < maxMotion; ++i) e.motion[k][i] = i < p.motion[k].size() ? p.motion[k][i] : 0u;
     e.motionBars = juce::jlimit (1, maxMotionBars, (int) p.motion[0].size() / motionPerBar);
+    for (size_t k = 0; k < numLayers; ++k) for (size_t i = 0; i < maxMotion; ++i) e.mix[k][i] = i < p.mix[k].size() ? p.mix[k][i] : 0u;
+    e.mixBars = juce::jlimit (1, maxMotionBars, (int) p.mix[0].size() / motionPerBar);
+    e.refreshMixFlags();
 }
 
 void KizamiProcessor::applyPattern (const Pattern& p)
@@ -716,7 +762,14 @@ std::vector<int> KizamiProcessor::bassRows (bool withUsed) const
     return rows;
 }
 
-juce::String KizamiProcessor::noteName (int note) { return juce::MidiMessage::getMidiNoteName (bassLowest + note, true, true, 3); }
+// 調号のつけ方: 五度圏でフラットの少ないほう。6つずつで並ぶ F# / Gb は、短調 (Eb minor) でよく使われるフラットに揃える
+bool KizamiProcessor::usesFlats (int root) { return root == 1 || root == 3 || root == 5 || root == 6 || root == 8 || root == 10; }
+juce::String KizamiProcessor::noteName (int note, int root) { return juce::MidiMessage::getMidiNoteName (bassLowest + note, ! usesFlats (root), true, 3); }
+juce::String KizamiProcessor::keyName (int root)
+{
+    auto name = [root] (int n) { return juce::MidiMessage::getMidiNoteName (n % 12, ! usesFlats (root), false, 3); };
+    return name (root) + " major (" + name (root + 9) + " minor)";
+}
 
 //==============================================================================
 void KizamiProcessor::setDrumStep (int track, int step, bool on)
@@ -866,12 +919,13 @@ KizamiProcessor::ExportInfo KizamiProcessor::getExportInfo() const
         if (sounds (l, p)) bars = bars == 0 ? getBars (l) : std::lcm (bars, getBars (l));
     if (bars == 0) bars = engine.bars;
     if (! p.xyMute && p.xy[0].type < 0 && p.xy[1].type < 0 && ! isMotionEmpty()) bars = std::lcm (bars, engine.motionBars.load());
+    if (! isMixEmpty()) bars = std::lcm (bars, engine.mixBars.load());
     return { bars, bpm, bars * shownBarLength * 60.0 / bpm };
 }
 
 bool KizamiProcessor::sounds (int l, const EngineParams& p) const
 {
-    if (p.at (l).mute || isPatternEmpty (l)) return false;
+    if ((p.at (l).mute && ! engine.mixHasMute[(size_t) l]) || isPatternEmpty (l)) return false;
     return l == drumLayer || l == bassLayer || getView (l == sample2Layer ? 1 : 0).clip != nullptr;
 }
 
@@ -1067,6 +1121,31 @@ static juce::String joinSteps (const std::vector<int>& v)
     return a.joinIntoString (" ");
 }
 
+// 記録した動き。同じ点が続くところは「値*回数」に縮める
+static juce::String joinPoints (const std::vector<juce::uint32>& track)
+{
+    juce::String points;
+    for (size_t i = 0; i < track.size();)
+    {
+        size_t k = i;
+        while (k < track.size() && track[k] == track[i]) ++k;
+        points << (i > 0 ? " " : "") << juce::String::toHexString ((int) track[i]);
+        if (k - i > 1) points << "*" << (int) (k - i);
+        i = k;
+    }
+    return points;
+}
+
+static std::vector<juce::uint32> readPoints (const juce::String& text, size_t size, juce::uint32 (*check) (juce::uint32))
+{
+    std::vector<juce::uint32> track;
+    for (auto& word : juce::StringArray::fromTokens (text, " ", ""))
+        for (int k = juce::jlimit (1, maxMotion, word.fromFirstOccurrenceOf ("*", false, false).getIntValue()); --k >= 0 && track.size() < size;)
+            track.push_back (check ((juce::uint32) word.upToFirstOccurrenceOf ("*", false, false).getHexValue32()));
+    track.resize (size, 0u);
+    return track;
+}
+
 static std::vector<int> readSteps (const juce::String& text, int size, int highest)
 {
     std::vector<int> v ((size_t) size, (int) rest);
@@ -1151,20 +1230,10 @@ void KizamiProcessor::getStateInformation (juce::MemoryBlock& dest)
     b->setAttribute ("allNotes", bass.allNotes);
     auto* xy = xml.createNewChildElement ("XY");
     xy->setAttribute ("bars", (int) pattern.motion[0].size() / motionPerBar);
-    for (size_t slot = 0; slot < xySlots; ++slot)
-    {
-    const auto& track = pattern.motion[slot];
-    juce::String points;                           // 同じ点が続くところは「値*回数」に縮める
-    for (size_t i = 0; i < track.size();)
-    {
-        size_t k = i;
-        while (k < track.size() && track[k] == track[i]) ++k;
-        points << (i > 0 ? " " : "") << juce::String::toHexString ((int) track[i]);
-        if (k - i > 1) points << "*" << (int) (k - i);
-        i = k;
-    }
-    xy->setAttribute (slot == 0 ? "motion" : "motion2", points);
-    }
+    for (size_t slot = 0; slot < xySlots; ++slot) xy->setAttribute (slot == 0 ? "motion" : "motion2", joinPoints (pattern.motion[slot]));
+    auto* mx = xml.createNewChildElement ("MIX");
+    mx->setAttribute ("bars", (int) pattern.mix[0].size() / motionPerBar);
+    for (size_t l = 0; l < numLayers; ++l) mx->setAttribute ("layer" + juce::String ((int) l), joinPoints (pattern.mix[l]));
     writeSource (xml, sources[0]);
     auto* s2 = xml.createNewChildElement ("SAMPLE2");
     s2->setAttribute ("bars", pattern.bars[sample2Layer]);
@@ -1234,7 +1303,7 @@ void KizamiProcessor::setStateInformation (const void* data, int size)
     const juce::ScopedLock sl (lock);
     const juce::XmlElement none ("NONE");
     auto child = [&] (const char* name) -> const juce::XmlElement& { auto* c = xml->getChildByName (name); return c != nullptr ? *c : none; };
-    const auto &xb = child ("BASS"), &x2 = child ("SAMPLE2"), &xy = child ("XY");
+    const auto &xb = child ("BASS"), &x2 = child ("SAMPLE2"), &xy = child ("XY"), &mx = child ("MIX");
     readSource (*xml, sources[0]);
     readSource (x2, sources[1]);
 
@@ -1254,20 +1323,16 @@ void KizamiProcessor::setStateInformation (const void* data, int size)
     pattern.bass   = readSteps (xb.getStringAttribute ("steps"), count (bassLayer), 127);
     for (auto& s : pattern.bass) while (s >= bassNotes) s -= 12;      // 0.12 は3オクターブだった
     pattern.steps2 = readSteps (x2.getStringAttribute ("steps"), count (sample2Layer), sources[1].numSlices - 1);
-    const auto points = (size_t) (juce::jlimit (1, maxMotionBars, xy.getIntAttribute ("bars", 1)) * motionPerBar);
+    auto pointsOf = [] (const juce::XmlElement& x) { return (size_t) (juce::jlimit (1, maxMotionBars, x.getIntAttribute ("bars", 1)) * motionPerBar); };
     for (size_t slot = 0; slot < xySlots; ++slot)
-    {
-        auto& track = pattern.motion[slot];
-        track.clear();
-        for (auto& word : juce::StringArray::fromTokens (xy.getStringAttribute (slot == 0 ? "motion" : "motion2"), " ", ""))
-            for (int k = juce::jlimit (1, maxMotion, word.fromFirstOccurrenceOf ("*", false, false).getIntValue()); --k >= 0 && track.size() < points;)
-                track.push_back (packXy (unpackXy ((juce::uint32) word.upToFirstOccurrenceOf ("*", false, false).getHexValue32())));
-        track.resize (points, 0u);
-    }
+        pattern.motion[slot] = readPoints (xy.getStringAttribute (slot == 0 ? "motion" : "motion2"), pointsOf (xy), [] (juce::uint32 v) { return packXy (unpackXy (v)); });
+    for (size_t l = 0; l < numLayers; ++l)
+        pattern.mix[l] = readPoints (mx.getStringAttribute ("layer" + juce::String ((int) l)), pointsOf (mx), [] (juce::uint32 v) { return (v & 0xffffu) > 16384u || (v >> 16) > 2u ? 0u : v; });
     const BassSettings start;
     bass.sound = juce::jlimit (0, numBassSounds - 1, xb.getIntAttribute ("sound", start.sound));
     bass.root = juce::jlimit (0, 11, xb.getIntAttribute ("root", start.root));
-    bass.minor = xb.getBoolAttribute ("minor", start.minor);
+    if (xb.getBoolAttribute ("minor", start.minor)) bass.root = (bass.root + 3) % 12;      // 0.14 までの短調は、同じ音でできた長調として開く
+    bass.minor = false;
     bass.allNotes = xb.getBoolAttribute ("allNotes", start.allNotes);
     engine.bass.sound = bass.sound;
 

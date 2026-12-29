@@ -77,10 +77,11 @@ public:
         std::vector<int> steps, bass, steps2;                        // 切れ端の番号か音の高さ, rest, held
         std::array<std::vector<int>, kizami::numDrums> drums;        // 1, rest, held
         std::array<std::vector<juce::uint32>, kizami::xySlots> motion { std::vector<juce::uint32> ((size_t) kizami::motionPerBar, 0u), std::vector<juce::uint32> ((size_t) kizami::motionPerBar, 0u) };      // XY ページの指の動き
+        std::array<std::vector<juce::uint32>, kizami::numLayers> mix { std::vector<juce::uint32> ((size_t) kizami::motionPerBar, 0u), std::vector<juce::uint32> ((size_t) kizami::motionPerBar, 0u), std::vector<juce::uint32> ((size_t) kizami::motionPerBar, 0u), std::vector<juce::uint32> ((size_t) kizami::motionPerBar, 0u) };      // ミックス画面の動き
         std::vector<int>& lane (int l, int row = 0) { return l == kizami::drumLayer ? drums[(size_t) row] : l == kizami::bassLayer ? bass : l == kizami::sample2Layer ? steps2 : steps; }
         bool operator== (const Pattern& o) const
         {
-            return bars == o.bars && perBar == o.perBar && steps == o.steps && bass == o.bass && steps2 == o.steps2 && drums == o.drums && motion == o.motion;
+            return bars == o.bars && perBar == o.perBar && steps == o.steps && bass == o.bass && steps2 == o.steps2 && drums == o.drums && motion == o.motion && mix == o.mix;
         }
     };
     Pattern getPattern() const;
@@ -104,6 +105,13 @@ public:
     int xyEffect (int slot) const;                 // 選んでいるエフェクト。-1 = なし
     void setMotionBars (int);                      // 記録の長さ
     void clearMotion();
+
+    // ---- ミックス画面 ----
+    std::atomic<bool> mixView { false };
+    void setMixBars (int);
+    void clearMix();
+    bool isMixEmpty() const;
+    void touchMix (int layer, int bits) { engine.mixTouch[(size_t) layer].fetch_or (bits); }      // 画面で動かしたことを伝える
     bool isMotionEmpty() const;
 
     void setStep (int step, int slice, int layer = 0);     // step はパターン全体での番号
@@ -113,8 +121,8 @@ public:
     // ---- ベース ----
     struct BassSettings
     {
-        int sound = 1, root = 9;                   // root は C = 0。はじめは A minor
-        bool minor = true, allNotes = false;       // allNotes = キーに関係なく半音すべてを並べる
+        int sound = 1, root = 0;                   // root は C = 0
+        bool minor = false, allNotes = false;      // allNotes = キーに関係なく半音すべてを並べる
         bool operator== (const BassSettings& o) const { return sound == o.sound && root == o.root && minor == o.minor && allNotes == o.allNotes; }
     };
     BassSettings getBass() const { const juce::ScopedLock sl (lock); return bass; }
@@ -122,7 +130,9 @@ public:
     static bool inKey (const BassSettings&, int note);
     static int moveToKey (int note, const BassSettings& from, const BassSettings& to);
     std::vector<int> bassRows (bool withUsed) const;       // 並べる音。低いほうから
-    static juce::String noteName (int note);
+    static juce::String noteName (int note, int majorRoot = 0);      // そのキーの調号に合わせて # か b で書く
+    static bool usesFlats (int majorRoot);
+    static juce::String keyName (int majorRoot);            // "Eb major (C minor)"
 
     // ---- ドラム ----
     void setDrumStep (int track, int step, bool on);
