@@ -82,7 +82,7 @@ void Engine::Master::begin (const XyPoint& c, double beat, double samplesPerBeat
     now = c.type;
     x = c.x;
     y = c.y;
-    lpX = -1;
+    lpX = speedX = -1;
     if (now == xyLoop)
     {
         // いちばん近い拍の区切りまでさかのぼって取り込む。だから、繰り返しは拍に合う
@@ -110,6 +110,19 @@ double Engine::Master::filter (Svf2& s, double in, bool high, double k)
     return high ? in - k * v1 - v2 : v2;
 }
 
+void Engine::Master::listen (const float* l, const float* r, int n)
+{
+    const int size = (int) ring[0].size();
+    const float* in[2] = { l, r };
+    for (int done = 0; done < n;)
+    {
+        const int part = juce::jmin (n - done, size - ringPos);
+        for (int ch = 0; ch < 2; ++ch) std::copy (in[ch] + done, in[ch] + done + part, ring[ch].begin() + ringPos);
+        done += part;
+        ringPos = (ringPos + part) % size;
+    }
+}
+
 void Engine::Master::tick (float& l, float& r, const XyPoint& c, double beat, double samplesPerBeat)
 {
     const double in[2] = { l, r };
@@ -135,11 +148,11 @@ void Engine::Master::tick (float& l, float& r, const XyPoint& c, double beat, do
                 if (std::abs (x - lpX) > 1.0e-6 || std::abs (y - lpY) > 1.0e-6)
                 {
                     lpX = x; lpY = y;
-                    damping = 1.3 - 1.12 * y;
+                    damping = dampingOf (y);
                     auto set = [this] (Svf2& s, double hz) { const double g = std::tan (juce::MathConstants<double>::pi * juce::jmin (hz, 0.45 * sr) / sr); s.a1 = 1.0 / (1.0 + g * (g + damping)); s.a2 = g * s.a1; s.a3 = g * s.a2; };
                     for (int ch = 0; ch < 2; ++ch) { set (svf[ch], lowHz (x)); set (svf[2 + ch], highHz (x)); }
                 }
-                const double low = juce::jlimit (0.0, 1.0, (0.5 - x) * 24.0), high = juce::jlimit (0.0, 1.0, (x - 0.5) * 24.0), level = 1.0 - 0.35 * y;
+                const double low = juce::jlimit (0.0, 1.0, (0.5 - x) * 24.0), high = juce::jlimit (0.0, 1.0, (x - 0.5) * 24.0), level = 1.0 - 0.45 * y;
                 for (int ch = 0; ch < 2; ++ch)
                 {
                     const double a = filter (svf[ch], in[ch], false, damping), b = filter (svf[2 + ch], in[ch], true, damping);
@@ -149,7 +162,7 @@ void Engine::Master::tick (float& l, float& r, const XyPoint& c, double beat, do
             }
             case xySlicer:
             {
-                const double p = beat / slicerBeats[zone (slicerBeats, rawX)] + 1.0e-7, phase = p - std::floor (p);
+                const double p = beat / slicerBeats[zone (slicerBeats, rawX)] + 1.0e-7, phase = p - floorOf (p);
                 slice += ((phase < 0.92 - 0.77 * y ? 1.0 : 0.0) - slice) * sliceCoef;
                 wet[0] *= slice; wet[1] *= slice;
                 break;
@@ -159,7 +172,8 @@ void Engine::Master::tick (float& l, float& r, const XyPoint& c, double beat, do
                 const int most = juce::jmin (size, (int) std::llround (2.0 * samplesPerBeat));
                 if (grabbed < most) { for (int ch = 0; ch < 2; ++ch) grab[ch][(size_t) grabbed] = (float) in[ch]; ++grabbed; }
                 const int length = juce::jlimit (8, size, (int) std::llround (loopBeats[zone (loopBeats, rawX)] * samplesPerBeat));
-                const double ratio = std::pow (2.0, loopPitch[zone (loopPitch, rawY)] / 12.0);
+                static const std::array<double, 5> ratios = [] { std::array<double, 5> v {}; for (size_t i = 0; i < 5; ++i) v[i] = std::pow (2.0, loopPitch[i] / 12.0); return v; }();
+                const double ratio = ratios[(size_t) zone (loopPitch, rawY)];
                 bool jump = length != loopLength || ratio != loopRatio;
                 loopLength = length; loopRatio = ratio;
                 if (since >= length)
@@ -183,13 +197,14 @@ void Engine::Master::tick (float& l, float& r, const XyPoint& c, double beat, do
             }
             case xyFlanger:
             {
-                lfo += flangerHz (x) / sr;
-                lfo -= std::floor (lfo);
+                if (std::abs (x - speedX) > 1.0e-7) { speedX = x; speed = flangerHz (x) / sr; }
+                lfo += speed;
+                lfo -= floorOf (lfo);
                 const int len = (int) comb[0].size();
                 const double depth = 0.45 + 0.55 * y, back = 0.15 + 0.7 * y;
                 for (int ch = 0; ch < 2; ++ch)
                 {
-                    const double d = (0.0006 + 0.0054 * (0.5 - 0.5 * std::cos (tau * (lfo + 0.25 * ch)))) * sr;
+                    const double d = (0.0006 + 0.0054 * (0.5 - 0.5 * sinTurns (lfo + 0.25 * (ch + 1)))) * sr;
                     double at = combPos - d;
                     if (at < 0) at += len;
                     const int a = (int) at, b = a + 1 < len ? a + 1 : 0;
@@ -202,7 +217,8 @@ void Engine::Master::tick (float& l, float& r, const XyPoint& c, double beat, do
             }
             case xyCrush:
             {
-                crushPhase += crushHz (x) / sr;
+                if (std::abs (x - speedX) > 1.0e-7) { speedX = x; speed = crushHz (x) / sr; }
+                crushPhase += speed;
                 if (crushPhase >= 1.0)
                 {
                     crushPhase -= std::floor (crushPhase);

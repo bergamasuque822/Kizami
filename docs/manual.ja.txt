@@ -1,4 +1,4 @@
-Kizami 0.15.0（ベータ版 / Windows 64bit）
+Kizami 0.15.1（ベータ版 / Windows 64bit）
 
 ■ 入れ方
 VST3版

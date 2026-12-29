@@ -271,11 +271,32 @@ void Engine::Svf::tick (float in, int c, float& low, float& high)
     high = in - k * v1 - v2;
 }
 
-static double logCosh (double x)
+// log (cosh (x))。値と傾きの表を3次式でつなぐ。誤差は 1e-10 以下
+struct LogCosh
 {
-    const double a = std::abs (x);
-    return a + std::log1p (std::exp (-2.0 * a)) - 0.6931471805599453;
-}
+    static constexpr int per = 128, last = 19 * per;
+    std::array<std::array<double, 2>, last + 2> table;
+    LogCosh()
+    {
+        for (int i = 0; i < last + 2; ++i)
+        {
+            const double a = (double) i / per;
+            table[(size_t) i] = { a + std::log1p (std::exp (-2.0 * a)) - 0.6931471805599453, std::tanh (a) / per };
+        }
+    }
+    double operator() (double x) const
+    {
+        const double a = std::abs (x);
+        if (! (a < 19.0)) return a - 0.6931471805599453;
+        const double at = a * per;
+        const int i = (int) at;
+        const double f = at - i;
+        const auto &p = table[(size_t) i], &q = table[(size_t) i + 1];
+        const double d = q[0] - p[0], c = 3.0 * d - 2.0 * p[1] - q[1], b = p[1] + q[1] - 2.0 * d;
+        return p[0] + f * (p[1] + f * (c + f * b));
+    }
+};
+static const LogCosh logCosh;
 
 Engine::Engine()
 {
@@ -318,6 +339,7 @@ void Engine::Reverb::prepare (double rate)
     for (size_t i = 0; i < 8; ++i) size (lines[i], t[i]);
     dampCoef = 1.0f - (float) std::exp (-juce::MathConstants<double>::twoPi * 6500.0 / rate);
     lowCoef  = 1.0f - (float) std::exp (-juce::MathConstants<double>::twoPi * 180.0 / rate);
+    amountSet = -1;
     clear();
 }
 
@@ -333,6 +355,8 @@ void Engine::Reverb::clear()
 
 void Engine::Reverb::setAmount (float amount)
 {
+    if (amount == amountSet) return;
+    amountSet = amount;
     const double seconds = 0.9 + 1.9 * amount;    // 60dB 下がるまで
     for (size_t i = 0; i < 8; ++i)
         feedback[i] = (float) std::pow (10.0, -3.0 * (double) lines[i].data.size() / sr / seconds);
@@ -424,15 +448,25 @@ void Engine::Chain::process (float* l, float* r, int n, const LayerParams& p, co
 
         const float level = juce::jmax (std::abs (x[0]), std::abs (x[1]));
         compEnv += (level - compEnv) * (level > compEnv ? compAtk : compRel);
+        if (drive != driveSet)
+        {
+            driveSet = drive;
+            pre  = std::pow (63.0f, drive);
+            post = 0.36f + 0.64f * std::pow (1.0f - drive, 3.0f);
+            bias = 0.25f * drive;
+            driveMix  = juce::jmin (1.0f, drive * 12.0f);
+            driveRest = std::tanh (bias);          // 無音のときの出力。先に引いておく
+            if (drive <= 0.0f) for (auto& sh : shapers) sh = {};
+        }
+        if (drive > 0.0f)                          // 0 なら素通し。計算もしない
         {
             // 圧縮 → 最大 +36dB で tanh に突っ込む。偏りを足して倍音を太くする
-            const float over = juce::jmax (1.0f, compEnv / 0.12f);
-            const float comp = drive > 0.0f ? std::pow (over, -0.5f * drive) : 1.0f;
-            const float pre  = std::pow (63.0f, drive);
-            const float post = 0.36f + 0.64f * std::pow (1.0f - drive, 3.0f);
-            const float bias = 0.25f * drive;
-            const float mix  = juce::jmin (1.0f, drive * 12.0f);
-            const float rest = std::tanh (bias);  // 無音のときの出力。先に引いておく
+            float comp = 1.0f;
+            if (compEnv > 0.12f)                   // 少しだけ動いた間は、直線で追う
+            {
+                if (std::abs (compEnv - compAt) > 0.003f * compAt || compDrive != drive) { compAt = compEnv; compDrive = drive; compGain = std::pow (compEnv / 0.12f, -0.5f * drive); }
+                comp = compGain * (1.0f - 0.5f * drive * (compEnv - compAt) / compAt);
+            }
             for (int c = 0; c < 2; ++c)
             {
                 auto& sh = shapers[(size_t) c];
@@ -440,12 +474,12 @@ void Engine::Chain::process (float* l, float* r, int n, const LayerParams& p, co
                 if (sh.fresh) { sh.lastX = bias; sh.lastF = logCosh (bias); sh.fresh = false; }
                 const double F = logCosh (in), dx = in - sh.lastX;
                 const float y = (float) (std::abs (dx) > 1.0e-4 ? (F - sh.lastF) / dx
-                                                                : std::tanh (0.5 * (in + sh.lastX))) - rest;
+                                                                : std::tanh (0.5 * (in + sh.lastX))) - driveRest;
                 sh.lastX = in;
                 sh.lastF = F;
                 sh.dcOut = y - sh.dcIn + 0.997f * sh.dcOut;   // 偏りで生じる直流を除く
                 sh.dcIn = y;
-                x[c] += (sh.dcOut * post - x[c]) * mix;
+                x[c] += (sh.dcOut * post - x[c]) * driveMix;
             }
         }
 
@@ -465,7 +499,7 @@ void Engine::Chain::process (float* l, float* r, int n, const LayerParams& p, co
         if (t.running)
         {
             const double beat = t.ppq + i * ppqPerSample;
-            const float phase = (float) (beat - std::floor (beat));
+            const float phase = (float) (beat - floorOf (beat));
             const float s = juce::jmin (1.0f, phase / 0.75f);
             target = 1.0f - pump * (1.0f - s * s * (3.0f - 2.0f * s));
         }
@@ -473,11 +507,12 @@ void Engine::Chain::process (float* l, float* r, int n, const LayerParams& p, co
 
         if (reverbOn)
         {
-            const float amount = revSm.getNextValue(), dry = 1.0f - 0.35f * amount, wet = reverbLevel * std::pow (amount, 1.3f);
+            const float amount = revSm.getNextValue();
+            if (amount != revSet) { revSet = amount; revDry = 1.0f - 0.35f * amount; revWet = reverbLevel * std::pow (amount, 1.3f); }
             float w[2] = { x[0], x[1] };
             reverb.tick (w[0], w[1]);
-            x[0] = x[0] * dry + w[0] * wet;
-            x[1] = x[1] * dry + w[1] * wet;
+            x[0] = x[0] * revDry + w[0] * revWet;
+            x[1] = x[1] * revDry + w[1] * revWet;
         }
 
         l[i] = x[0] * pumpGain * vol;
@@ -500,6 +535,9 @@ void BassVoice::start (int newSound, double midi, double rate)
     sr = rate;
     freq = target = midiHz (midi);
     phase2 = sound == 1 ? 0.37 : 0.0;             // 2本目のノコギリ波は少しずらして始める
+    glide = 1.0 - std::exp (-1.0 / (0.03 * sr));
+    static const double seconds[numBassSounds][3] = { { 1, 1, 1 }, { 0.16, 1, 1 }, { 0.07, 0.45, 0.06 }, { 0.13, 1, 1 } };
+    for (int i = 0; i < 3; ++i) fall[i] = std::exp (-1.0 / (seconds[sound][i] * sr));
 }
 
 void BassVoice::slideTo (double midi) { target = midiHz (midi); }
@@ -517,7 +555,7 @@ double BassVoice::saw (double& p, double d)
 
 double BassVoice::lowpass (double in, double hz, double k, int s)
 {
-    const double g = std::tan (juce::MathConstants<double>::pi * std::min (hz, 0.45 * sr) / sr);
+    const double g = tanOf (juce::MathConstants<double>::pi * std::min (hz, 0.45 * sr) / sr);
     const double a1 = 1.0 / (1.0 + g * (g + k)), a2 = g * a1, a3 = g * a2;
     const double v3 = in - ic2[s], v1 = a1 * ic1[s] + a2 * v3, v2 = ic2[s] + a2 * ic1[s] + a3 * v3;
     ic1[s] = 2.0 * v1 - ic1[s];
@@ -527,37 +565,36 @@ double BassVoice::lowpass (double in, double hz, double k, int s)
 
 double BassVoice::tick (double tune)
 {
-    constexpr double tau = juce::MathConstants<double>::twoPi;
-    freq += (target - freq) * (1.0 - std::exp (-1.0 / (0.03 * sr)));
+    freq += (target - freq) * glide;
     const double f = freq * tune, d = f / sr;
     double v = 0;
     switch (sound)
     {
         case 0:                                    // Sub: 正弦波を少しだけ歪ませ、小さなスピーカーでも聞こえるように
-            v = 0.35 * std::tanh (1.5 * std::sin (tau * phase) + 0.18 * std::sin (2.0 * tau * phase));
+            v = 0.35 * std::tanh (1.5 * sinTurns (phase) + 0.18 * sinTurns (2.0 * phase));
             phase += d;
             break;
         case 1:                                    // Saw: わずかにずらした2本 + 1オクターブ下
         {
             phase3 += d * 0.5;
             if (phase3 >= 1.0) phase3 -= 1.0;
-            const double low = std::sin (tau * phase3);
+            const double low = sinTurns (phase3);
             const double x = 0.5 * (saw (phase, d * 1.0035) + saw (phase2, d * 0.9965));
-            v = 0.47 * lowpass (x, 260.0 + 3.0 * f + 1700.0 * std::exp (-t / 0.16), 1.0, 0) + 0.17 * low;
+            v = 0.47 * lowpass (x, 260.0 + 3.0 * f + 1700.0 * env[0], 1.0, 0) + 0.17 * low;
             break;
         }
         case 2:                                    // Pluck: 倍音がすぐ減る FM。弦を弾いた音に近い
-            v = 0.6 * std::sin (tau * phase + (2.4 * std::exp (-t / 0.07) + 0.35) * std::sin (tau * phase)) * (0.85 * std::exp (-t / 0.45) + 0.15 * std::exp (-t / 0.06));
+            v = 0.6 * sinTurns (phase + (2.4 * env[0] + 0.35) / juce::MathConstants<double>::twoPi * sinTurns (phase)) * (0.85 * env[1] + 0.15 * env[2]);
             phase += d;
             break;
         default:                                   // Acid: 癖の強いローパスが閉じていく
         {
-            const double hz = 180.0 + 2.0 * f + 2600.0 * std::exp (-t / 0.13);
+            const double hz = 180.0 + 2.0 * f + 2600.0 * env[0];
             v = 0.34 * std::tanh (1.6 * lowpass (lowpass (saw (phase, d), hz, 0.24, 0), hz * 1.6, 1.2, 1));
         }
     }
     if (phase >= 1.0) phase -= 1.0;
-    t += 1.0 / sr;
+    for (int i = 0; i < 3; ++i) env[i] *= fall[i];
     return v;
 }
 
@@ -674,10 +711,10 @@ void Engine::Sampler::render (float* l, float* r, int n, double inc, float attac
     for (auto& v : voices)
     {
         if (! v.active) continue;
+        // つないだ音は録音の続きを読み、選んだ範囲の終わりまで来たら切れ端の頭へなめらかに戻る
+        const double cross = v.sustain ? juce::jmin (current->clip->sampleRate * 0.01, (v.end - v.start) * 0.25) : 0.0;
         for (int i = 0; i < n; ++i)
         {
-            // つないだ音は録音の続きを読み、選んだ範囲の終わりまで来たら切れ端の頭へなめらかに戻る
-            const double cross = v.sustain ? juce::jmin (current->clip->sampleRate * 0.01, (v.end - v.start) * 0.25) : 0.0;
             if (v.sustain && v.pos >= v.end) v.pos += v.start + cross - v.end;
             if (v.samplesLeft == 0 || (! v.sustain && v.pos >= v.end - fadeSrc)) v.releasing = true;
             if (v.samplesLeft > 0) --v.samplesLeft;
@@ -805,18 +842,19 @@ void Engine::renderDrums (float* l, float* r, int n, const LayerParams& p)
     for (int t = 0; t < numDrums; ++t)
     {
         const auto* clip = drums->clips[(size_t) t].get();
-        if (clip == nullptr) continue;
+        auto& pair = drumVoices[(size_t) t];
+        if (clip == nullptr || ! (pair[0].active || pair[1].active)) continue;
         const float gain = juce::Decibels::decibelsToGain (drumLevelDb[(size_t) t].load());
         const double inc = clip->sampleRate / sr * std::pow (2.0, (p.pitch + p.fine * 0.01 + drumTune[(size_t) t].load()) / 12.0);
         const int last = clip->audio.getNumSamples() - 1;
         const float* s[2] { clip->audio.getReadPointer (0), clip->audio.getReadPointer (1) };
-        for (auto& v : drumVoices[(size_t) t])
+        for (auto& v : pair)
         {
             if (! v.active) continue;
             for (int i = 0; i < n; ++i)
             {
                 const int a = (int) v.pos;
-                if (a >= last) { v.active = false; break; }
+                if (a >= last || v.decay < 1.0e-5f) { v.active = false; break; }       // 聞こえなくなったら終える
                 if (v.hold == 0) v.releasing = true;
                 if (v.releasing) { v.env -= releaseInc; if (v.env <= 0.0f) { v.active = false; break; } }
                 const float f = (float) (v.pos - a), amp = v.env * v.decay * gain;
@@ -920,7 +958,19 @@ void Engine::applyMaster (float* l, float* r, int n, const EngineParams& p, cons
         }
         XyPoint c = live, from, to;
         juce::int64 loaded = std::numeric_limits<juce::int64>::min();
-        const bool plays = live.type < 0 && t.running && ! p.xyMute;
+        bool plays = live.type < 0 && t.running && ! p.xyMute;
+        if (plays)                                 // このブロックで通る点に記録がなければ、読まない
+        {
+            plays = false;
+            const auto end = (juce::int64) std::floor (start + n * perSample / perPoint + 1.0e-7) + 1;
+            for (auto i = (juce::int64) std::floor (start + 1.0e-7); i <= end && ! plays; ++i) plays = track[wrap (i)] != 0;
+        }
+        if (live.type < 0 && ! plays && masters[slot].resting())
+        {
+            masters[slot].listen (l, r, n);
+            shownXy[slot] = 0;
+            continue;
+        }
         for (int i = 0; i < n; ++i)
         {
             if (plays)                            // 記録した動きを、点と点の間をならしながら読む
@@ -1142,6 +1192,7 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
     for (int l = 0; l < numLayers; ++l) { wl[l] = work.getWritePointer (2 * l); wr[l] = work.getWritePointer (2 * l + 1); }
 
     auto ratio = [] (const LayerParams& q) { return std::pow (2.0, (q.pitch + q.fine * 0.01) / 12.0); };
+    const double ratios[] { ratio (p.sample), ratio (p.sample2), ratio (p.bass) };
     int done = 0;
     auto renderTo = [&] (int end)
     {
@@ -1150,10 +1201,10 @@ void Engine::process (juce::AudioBuffer<float>& out, const juce::MidiBuffer& mid
             if (auto& smp = samplers[(size_t) s]; smp.current != nullptr)
             {
                 const int l = s == 1 ? sample2Layer : sampleLayer;
-                smp.render (wl[l] + done, wr[l] + done, end - done, smp.current->clip->sampleRate / sr * ratio (p.at (l)), attackInc, releaseInc);
+                smp.render (wl[l] + done, wr[l] + done, end - done, smp.current->clip->sampleRate / sr * ratios[s], attackInc, releaseInc);
             }
         renderDrums (wl[drumLayer] + done, wr[drumLayer] + done, end - done, p.drums);
-        bass.render (wl[bassLayer] + done, wr[bassLayer] + done, end - done, ratio (p.bass), sr);
+        bass.render (wl[bassLayer] + done, wr[bassLayer] + done, end - done, ratios[2], sr);
         done = end;
     };
     auto stopNotes = [] (auto& voices, int note) { for (auto& v : voices) if (v.active && (note < 0 || v.note == note)) v.releasing = true; };

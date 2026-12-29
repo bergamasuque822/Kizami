@@ -65,8 +65,25 @@ struct BassVoice
 private:
     double saw (double& phase, double step);
     double lowpass (double in, double hz, double damping, int stage);
-    double sr = 48000, freq = 55, target = 55, t = 0, phase = 0, phase2 = 0, phase3 = 0, ic1[2] {}, ic2[2] {};
+    double sr = 48000, freq = 55, target = 55, phase = 0, phase2 = 0, phase3 = 0, ic1[2] {}, ic2[2] {};
+    double glide = 0, env[3] { 1, 1, 1 }, fall[3] { 1, 1, 1 };        // 減衰は、1サンプルごとに決まった倍率を掛けて進める
 };
+// 何度も使う計算の、軽くて十分に正確な版 (誤差は 1e-9 以下)
+inline double floorOf (double v) { const double i = (double) (juce::int64) v; return i > v ? i - 1.0 : i; }
+inline double sinTurns (double turns)             // sin (2πx)
+{
+    double x = turns - floorOf (turns + 0.5);      // -0.5..0.5
+    if (x > 0.25) x = 0.5 - x; else if (x < -0.25) x = -0.5 - x;
+    x *= juce::MathConstants<double>::twoPi;
+    const double q = x * x;
+    return x * (1 + q * (-1.0 / 6 + q * (1.0 / 120 + q * (-1.0 / 5040 + q * (1.0 / 362880 + q * (-1.0 / 39916800 + q / 6227020800.0))))));
+}
+inline double tanOf (double x)                     // 0 から 1.4 まで
+{
+    if (x > 0.5) return std::tan (x);
+    const double q = x * x;
+    return x * (945 + q * (q - 105)) / (945 + q * (15 * q - 420));
+}
 double midiHz (double midi);
 
 // 音の立ち上がりの候補。position は 0..1
@@ -302,6 +319,7 @@ private:
         struct Line { std::vector<float> data; int pos = 0; float tick (float in) { const float out = data[(size_t) pos]; data[(size_t) pos] = in; if (++pos == (int) data.size()) pos = 0; return out; } };
         void prepare (double rate);
         void setAmount (float);                   // 長さ
+        float amountSet = -1;
         void tick (float& l, float& r);           // 残響だけを返す
         void clear();
         double sr = 44100.0;
@@ -329,6 +347,8 @@ public:                                            // 単体で試せるよう�
         void tuneLow();
         void tuneHigh();
         std::array<Shaper, 2> shapers;
+        float driveSet = -1, pre = 1, post = 1, bias = 0, driveMix = 0, driveRest = 0, compAt = 1, compGain = 1, compDrive = -1;      // DRIVE が動いたときだけ計算し直す
+        float revSet = -1, revDry = 1, revWet = 0;
         Reverb reverb;
     };
     std::array<Chain, numLayers> chains;
@@ -338,8 +358,11 @@ public:                                            // 単体で試せるよう�
     {
         void prepare (double rate);
         void tick (float& l, float& r, const XyPoint&, double beat, double samplesPerBeat);
+        bool resting() const { return gate <= 0 && now < 0 && reverbQuiet >= asleep && echoQuiet >= asleep; }
+        void listen (const float* l, const float* r, int n);      // 休んでいる間は、Loop のために音を覚えておくだけ
         static double lowHz (double x)         { return 18000.0 * std::pow (80.0 / 18000.0, juce::jmax (0.0, (0.5 - x) * 2.0)); }
         static double highHz (double x)        { return 20.0 * std::pow (450.0, juce::jmax (0.0, (x - 0.5) * 2.0)); }
+        static double dampingOf (double y)     { return 1.3 * std::pow (0.07, y); }      // Q は 0.8 から 11 まで。上へ行くほど鋭い
         static double reverbSeconds (double x) { return 0.9 + 1.9 * (2.6 * x - 0.2); }
         static double flangerHz (double x)     { return 0.06 * std::pow (100.0, x); }
         static double crushHz (double x)       { return 20000.0 * std::pow (0.03, x); }
@@ -357,7 +380,7 @@ public:                                            // 単体で試せるよう�
         int ringPos = 0, grabbed = 0, loopLength = 0;
         juce::int64 since = 0;
         double loopRatio = 1, loopPos = 0, join[2] {}, last[2] {}, joinCoef = 0;
-        double lfo = 0, crushPhase = 1, crushed[2] {};
+        double lfo = 0, crushPhase = 1, crushed[2] {}, speedX = -1, speed = 0;
         int combPos = 0;
         Reverb reverb;
         double reverbX = -1;

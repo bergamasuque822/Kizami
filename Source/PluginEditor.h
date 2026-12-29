@@ -145,7 +145,11 @@ public:
 private:
     KizamiProcessor& proc;
     int sound = -1, note = 9, lit = -1;
-    std::vector<float> wave;
+    void build();
+    std::vector<float> wave;                       // 横1画素ごとの下端と上端
+    juce::Path line;                               // 描く線。音か大きさが変わったときだけ作り直す
+    float lineScale = 0;
+    int waveNote = -1, wide = 0;
 };
 
 // ドラムのマス目。行が音、列が時間
@@ -254,6 +258,11 @@ private:
     std::array<float, size / 2> level {};
     bool quiet = true;
     int layer = 0;
+    struct Column { float from, to, tilt; };       // 画面の横位置ごとの、読む周波数の範囲と補正
+    std::vector<Column> columns;
+    juce::Path curve, under;                       // つまみが動いたときだけ作り直す
+    std::array<float, 5> curveKey {};
+    float columnsRate = 0;
 };
 
 // XY ページの大きなパッド。触れている間、選んだエフェクトが全体にかかる
@@ -277,8 +286,16 @@ private:
     static constexpr int timeline = 74;
     KizamiProcessor& proc;
     std::map<int, int> touching;                   // 指ごとの、触れている側
+    void repaintMark (int slot, juce::uint32 at);  // 指の位置を示す線と丸のまわりだけ
     std::array<juce::uint32, kizami::xySlots> shown { 0u, 0u };
     float playing = -1;
+    struct Block { juce::Rectangle<float> box; int type; juce::Path line; };
+    std::vector<Block> blocks;                     // タイムラインに描くもの。記録が変わったときだけ作り直す
+    std::array<bool, kizami::xySlots> used {};
+    struct Trail { juce::Path line; int type; };
+    std::array<std::vector<Trail>, kizami::xySlots> trails;     // パッドに重ねる、記録した動き
+    juce::uint64 blocksKey = 0;
+    std::array<juce::uint64, kizami::xySlots> trailsKey {};
 };
 
 // パッドの録音中に出すタイムライン
@@ -319,6 +336,11 @@ private:
     std::array<float, kizami::numLayers> shownDb {}, levels {};
     std::array<bool, kizami::numLayers> shownMute {};
     float playing = -1;
+    juce::Rectangle<float> meterArea (int strip) const;
+    struct Move { juce::Path line, under; };
+    struct Lane { std::vector<juce::Rectangle<float>> muted, open; std::vector<Move> moves; };
+    std::array<Lane, kizami::numLayers> lanes;     // タイムラインに描くもの。記録が変わったときだけ作り直す
+    juce::uint64 lanesKey = 0;
 };
 
 // 書き出しの設定。外側をクリックすると閉じる
@@ -418,6 +440,9 @@ private:
     MixView mixView;
     PadTimeline padTimeline;
     void fillBars();
+    float highShown = -1, lowShown = -1;
+    double bpmShown = -1;
+    int playShown = -1;
     bool longBars = false;                          // 小節数の選択肢。FX とミックスは 32 まで
     std::array<juce::TextButton, kizami::numXy> xyButtons;
     void setView (bool pads, bool xy, bool mix = false);

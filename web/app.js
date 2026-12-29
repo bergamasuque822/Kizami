@@ -71,10 +71,17 @@ function audio() {
       const n = new AudioWorkletNode(ctx, 'kizami-fx', { numberOfInputs: K.numLayers + 1, outputChannelCount: [2], channelCount: 2, channelCountMode: 'explicit', processorOptions: { fx: S.fx } });
       n.connect(analyser); return n;
     };
-    Promise.race([start(), new Promise((_, no) => setTimeout(no, 3000))]).catch(() => null).then(n => { fxNode = n || null; if (n) { padBus.disconnect(); padBus.connect(n, 0, K.numLayers); n.port.onmessage = ({ data }) => data.forEach((v, i) => { peaksNow[i] = Math.max(peaksNow[i], v); }); } sendFx(); sendXy(); sendMotion(); sendMix(true); render(); });
+    Promise.race([start(), new Promise((_, no) => setTimeout(no, 3000))]).catch(() => null).then(n => { fxNode = n || null; if (n) { padBus.disconnect(); padBus.connect(n, 0, K.numLayers); n.port.onmessage = ({ data }) => { data.forEach((v, i) => { peaksNow[i] = Math.max(peaksNow[i], v); }); if (screen === 'mix') { falling = true; wake(); } }; } sendFx(); sendXy(); sendMotion(); sendMix(true); render(); });
   }
   if (ctx.state !== 'running') ctx.resume();
+  restLater();
   return ctx;
+}
+// With nothing to play for a while, the audio thread is put to rest. The next sound wakes it
+let restTimer = 0;
+function restLater() {
+  clearTimeout(restTimer);
+  restTimer = setTimeout(() => { if (playing || wantPlay || (holding && voices.size) || touchXy.some(t => t.on)) restLater(); else ctx.suspend(); }, 20000);
 }
 const sendFx = () => { if (fxNode) fxNode.port.postMessage({ fx: S.fx }); sendMix(); };
 // ---- mixer moves. A fader or mute that is touched wins over its recording until the timeline starts again ----
@@ -156,7 +163,7 @@ function swap(m, bars, live) {                 // change loops without losing th
   if (live) fxNode.port.postMessage({ clock: { at, t0, bar } });
 }
 function stop() {
-  wantPlay = false; lastJob = ''; record(false);
+  wantPlay = false; lastJob = ''; record(false); if (ctx) restLater();
   if (playing) { for (const p of Object.values(playing.parts)) { p.g.gain.setTargetAtTime(0, ctx.currentTime, 0.008); p.src.stop(ctx.currentTime + 0.06); } playing = null; if (fxNode) fxNode.port.postMessage({ clock: null }); }
 }
 const barNow = () => playing ? Math.max(0, (ctx.currentTime - playing.t0) / playing.bar) % playing.bars : -1;
@@ -312,6 +319,18 @@ function fit(c) {
   const g = c.getContext('2d'); g.setTransform(d, 0, 0, d, 0, 0); g.clearRect(0, 0, w, h); g.font = `500 ${13 * U}px Barlow, system-ui, sans-serif`; g.textBaseline = 'middle';
   return [g, w, h];
 }
+// Whatever stays the same between frames is drawn once, on a canvas of its own, and copied from there
+const stills = {};
+function still(slot, g, w, h, key, draw) {
+  const m = g.canvas; key += '|' + [m.id, m.width, m.height, document.fonts ? document.fonts.status : ''];
+  const s = stills[slot] || (stills[slot] = { c: document.createElement('canvas'), key: '' });
+  if (s.key !== key) {
+    s.key = key; if (s.c.width !== m.width || s.c.height !== m.height) { s.c.width = m.width; s.c.height = m.height; }
+    const q = s.c.getContext('2d'); q.setTransform(g.getTransform()); q.clearRect(0, 0, w, h); q.font = g.font; q.textBaseline = 'middle'; q.textAlign = 'left'; q.globalAlpha = 1; draw(q);
+  }
+  g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(s.c, 0, 0); g.restore();
+}
+const digest = lists => { let k = 0; for (const list of lists) { k = Math.imul(k ^ list.length, 16777619); for (let i = 0; i < list.length; i++) k = Math.imul(k ^ list[i], 16777619); } return k; };
 const rect = (g, c, x, y, w, h) => { g.fillStyle = c; g.fillRect(x, y, w, h); };
 function peaks(a, from, to, w) {
   const out = new Float32Array(w), n = to - from;
@@ -339,14 +358,14 @@ function drawOverview() {
   const dur = song.L.length / song.rate;
   if (view.len < dur * 0.999) rect(g, C.dim, view.a / dur * w, h - 2, Math.max(8, view.len / dur * w), 2);
 }
-let wavePeaks = null, waveKey = null;
+let wavePeaks = null, waveKey = null, waveTop = 1;
 function drawWave(now) {
   const [g, w, h] = fit($('wave')); if (!w) return;
   if (bass()) { drawNote(g, w, h, now); return; }
   const { clip } = tape(), q = src(), drums = drum(), a = drums ? hits[S.track] : clip;
   if (!a) { const note = drums ? 'Empty. Choose a sound or load your own' : 'Open a recording to start chopping'; g.fillStyle = C.dim; g.textAlign = 'center'; g.font = `500 ${15 * U}px Barlow, system-ui, sans-serif`; g.fillText(note, w / 2, h / 2); g.textAlign = 'left'; return; }
-  if (!waveKey || waveKey[0] !== a || waveKey[1] !== w) { wavePeaks = peaks(a, 0, a.L.length, Math.floor(w)); waveKey = [a, w]; }
-  const norm = 1 / Math.max(0.001, ...wavePeaks), top = drums ? 4 : h < 40 ? 4 : 18, mid = top + (h - top) / 2;
+  if (!waveKey || waveKey[0] !== a || waveKey[1] !== w) { wavePeaks = peaks(a, 0, a.L.length, Math.floor(w)); waveKey = [a, w]; waveTop = Math.max(0.001, ...wavePeaks); }
+  const norm = 1 / waveTop, top = drums ? 4 : h < 40 ? 4 : 18, mid = top + (h - top) / 2;
   rect(g, C.line, 0, mid, w, 1);
   const bars = (c, x0, x1) => { g.fillStyle = c; for (let x = Math.floor(x0); x < x1 && x < wavePeaks.length; x++) { const v = Math.max(1, wavePeaks[x] * norm * (h - top - 8)); g.fillRect(x, mid - v / 2, 1, v); } };
   if (drums) { bars(colour(S.track, K.numDrums), 0, w); if (desk) { g.fillStyle = C.dim; g.textAlign = 'right'; g.fillText((a.L.length / a.rate).toFixed(2) + ' s', w - 8, 12 * U); g.textAlign = 'left'; } return; }
@@ -360,14 +379,21 @@ function drawWave(now) {
     if (i) rect(g, C.dim, x0 - 0.5, 0, 1, h);
   }
 }
-let note = 9, noteWave = null, noteKey = '';
+let note = 9, notePath = null, noteKey = '';
 function drawNote(g, w, h, now) {              // the shape of the bass sound
   const at = now >= 0 && !S.mute[BASS] ? headOf(S.steps[BASS], now) : -1, lit = at >= 0;
   if (lit) note = S.steps[BASS][at];
-  const key = S.bass.sound + ',' + note; if (key !== noteKey) { noteWave = bassSound(S.bass.sound, note, 0.5, 24000).L; noteKey = key; }
-  const mid = h / 2; rect(g, C.line, 0, mid, w, 1);
-  g.beginPath(); for (let i = 0; i < noteWave.length; i += 2) g.lineTo(i / noteWave.length * w, mid - clamp(noteWave[i] * 1.35, -1, 1) * (mid - 6));
-  g.strokeStyle = colour(note); g.globalAlpha = lit ? 1 : 0.8; g.lineWidth = 1.3; g.stroke(); g.globalAlpha = 1;
+  const mid = h / 2, key = [S.bass.sound, note, w, h].join();
+  if (key !== noteKey) {                       // the outline of the wave: its top and bottom at every half pixel
+    const a = bassSound(S.bass.sound, note, 0.5, 24000).L, n = Math.max(1, Math.floor(w * 2)), y = v => mid - clamp(v * 1.35, -1, 1) * (mid - 6); noteKey = key; notePath = new Path2D();
+    for (let k = 0; k < n; k++) {
+      const from = Math.floor(k * a.length / n), end = Math.max(from + 1, Math.floor((k + 1) * a.length / n)); let lo = from, hi = from;
+      for (let i = from; i < end; i++) { if (a[i] < a[lo]) lo = i; if (a[i] > a[hi]) hi = i; }
+      for (const i of lo < hi ? [lo, hi] : [hi, lo]) notePath.lineTo(i / a.length * w, y(a[i]));
+    }
+  }
+  rect(g, C.line, 0, mid, w, 1);
+  g.strokeStyle = colour(note); g.globalAlpha = lit ? 1 : 0.8; g.lineWidth = 1.3; g.stroke(notePath); g.globalAlpha = 1;
   g.fillStyle = C.dim; g.textAlign = 'right'; g.fillText(noteName(note), w - 8, 12 * U); g.textAlign = 'left';
 }
 // The grid shows one page: a bar, or part of a bar when the steps would be too small to tap
@@ -417,38 +443,39 @@ function drawGrid(now) {
 const fx = () => S.fx[S.layer];
 const xOf = (hz, w) => Math.log(hz / 20) / Math.log(1000) * w, hzOf = (x, w) => 20 * Math.pow(1000, x / w);
 const node = (b, w) => clamp(xOf(b ? K.lowPassHz(fx().low) : K.highPassHz(fx().high), w), 12, w - 12);
-let grabbed = -1, bins = null;
+let grabbed = -1, bins = null, bands = null, bandsKey = '', curve = null, curveKey = '';
+const put = (id, t) => { const e = $(id); if (e.textContent !== t) e.textContent = t; };
 function drawFilter() {
   const [g, w, h] = fit($('filter')), p = fx(), y = db => (9 - db) / 48 * h; if (!w) return;
-  for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
-    const label = { 100: '100', 1000: '1k', 10000: '10k' }[f];
-    rect(g, label ? C.line : '#1b1e22', xOf(f, w), 0, 1, h);
-    if (label) { g.fillStyle = C.dim; g.fillText(label, xOf(f, w) + 4, h - 9); }
-  }
-  for (const d of [0, -12, -24]) rect(g, d ? '#1b1e22' : C.line, 0, y(d), w, 1);
+  still('filter', g, w, h, '', q => {
+    for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
+      const label = { 100: '100', 1000: '1k', 10000: '10k' }[f];
+      rect(q, label ? C.line : '#1b1e22', xOf(f, w), 0, 1, h);
+      if (label) { q.fillStyle = C.dim; q.fillText(label, xOf(f, w) + 4, h - 9); }
+    }
+    for (const d of [0, -12, -24]) rect(q, d ? '#1b1e22' : C.line, 0, y(d), w, 1);
+  });
   if (playing) {
     bins = bins || new Float32Array(analyser.frequencyBinCount); analyser.getFloatFrequencyData(bins);
-    const per = ctx.sampleRate / analyser.fftSize;
-    g.beginPath(); g.moveTo(0, h);
-    for (let x = 0; x <= w; x += 2) {
-      let db = -120; const hz = hzOf(x, w);
-      for (let i = Math.floor(hz / per); i <= hzOf(x + 2, w) / per && i < bins.length; i++) db = Math.max(db, bins[i]);
-      g.lineTo(x, clamp((-6 - db - 4.5 * Math.log2(hz / 1000)) / 72 * h, 0, h));
+    if (bandsKey !== w + ',' + ctx.sampleRate) {
+      const per = ctx.sampleRate / analyser.fftSize; bandsKey = w + ',' + ctx.sampleRate; bands = [];
+      for (let x = 0; x <= w; x += 2) bands.push([Math.floor(hzOf(x, w) / per), Math.min(bins.length - 1, Math.floor(hzOf(x + 2, w) / per)), 4.5 * Math.log2(hzOf(x, w) / 1000)]);
     }
+    g.beginPath(); g.moveTo(0, h);
+    bands.forEach(([a, b, tilt], k) => { let db = -120; for (let i = a; i <= b; i++) if (bins[i] > db) db = bins[i]; g.lineTo(k * 2, clamp((-6 - db - tilt) / 72 * h, 0, h)); });
     g.lineTo(w, h); g.fillStyle = 'rgba(93,107,122,.45)'; g.fill();
   }
-  const mag = (hz, fc, k, low) => { const q = hz / fc, re = 1 - q * q, im = k * q; return (low ? 1 : q * q) / Math.hypot(re, im); };
-  g.beginPath();
-  for (let x = 0; x <= w; x += 1.5) {
-    const hz = hzOf(x, w), l = mag(hz, K.lowPassHz(p.low), K.lowPassDamping(p.low), true), q = mag(hz, K.highPassHz(p.high), K.highPassDamping, false), dry = K.lowPassDry(p.low), wet = K.highPassWet(p.high);
-    g.lineTo(x, Math.min(h + 4, y(20 * Math.log10(Math.max(1e-4, (l + (1 - l) * dry) * (1 + (q - 1) * wet))))));
+  if (curveKey !== [p.low, p.high, w, h].join()) {
+    const mag = (hz, fc, k, low) => { const q = hz / fc, re = 1 - q * q, im = k * q; return (low ? 1 : q * q) / Math.hypot(re, im); };
+    const fl = K.lowPassHz(p.low), fh = K.highPassHz(p.high), damp = K.lowPassDamping(p.low), dry = K.lowPassDry(p.low), wet = K.highPassWet(p.high); curveKey = [p.low, p.high, w, h].join(); curve = [new Path2D(), null];
+    for (let x = 0; x <= w; x += 1.5) { const hz = hzOf(x, w), l = mag(hz, fl, damp, true), q = mag(hz, fh, K.highPassDamping, false); curve[0].lineTo(x, Math.min(h + 4, y(20 * Math.log10(Math.max(1e-4, (l + (1 - l) * dry) * (1 + (q - 1) * wet)))))); }
+    curve[1] = new Path2D(curve[0]); curve[1].lineTo(w, h + 4); curve[1].lineTo(0, h + 4);
   }
-  g.strokeStyle = C.accent; g.lineWidth = 1.6; g.stroke();
-  g.lineTo(w, h + 4); g.lineTo(0, h + 4); g.fillStyle = 'rgba(226,176,74,.09)'; g.fill();
+  g.strokeStyle = C.accent; g.lineWidth = 1.6; g.stroke(curve[0]); g.fillStyle = 'rgba(226,176,74,.09)'; g.fill(curve[1]);
   for (const b of [0, 1]) { g.beginPath(); g.arc(node(b, w), y(0), b === grabbed ? 11 : 8, 0, TAU); g.fillStyle = b === grabbed ? C.accent : C.display; g.fill(); g.strokeStyle = C.accent; g.lineWidth = 2; g.stroke(); }
   const hz = f => f < 1000 ? Math.round(f) + ' Hz' : (f / 1000).toFixed(2) + ' kHz';
-  $('highOut').textContent = p.high < 0.001 ? 'Off' : hz(K.highPassHz(p.high));
-  $('lowOut').textContent = p.low > 0.999 ? 'Off' : hz(K.lowPassHz(p.low));
+  put('highOut', p.high < 0.001 ? 'Off' : hz(K.highPassHz(p.high)));
+  put('lowOut', p.low > 0.999 ? 'Off' : hz(K.lowPassHz(p.low)));
 }
 
 // ---- knobs ----
@@ -752,16 +779,16 @@ const type = (g, size, weight = 500) => { g.font = `${weight} ${size}px Barlow, 
 function drawXy() {
   const [g, w, H] = fit($('xyPad')); if (!w) return;
   const h = H - lineH() - 2, pos = playing ? barNow() * K.motionPerBar % S.xy.motion[0].length : -1, held = heldXy(), plays = pos >= 0 && moves();
-  rect(g, C.chrome, 0, 0, w, H);
-  for (const k of [0, 1]) {
-    const p = pane(k, w); if (!p) continue;
-    g.save(); g.beginPath(); g.rect(p[0], 0, p[1], h); g.clip(); g.translate(p[0], 0);
-    drawPane(g, p[1], h, k, held[k] || (plays ? K.unpackXy(S.xy.motion[k][Math.floor(pos)]) : null)); g.restore();
-  }
-  if (S.xy.types[0] < 0 && S.xy.types[1] < 0) [0, 1].forEach(k => { rect(g, C.display, k ? w / 2 + 1 : 0, 0, w / 2 - 1, h); type(g, 40 * U, 600); g.fillStyle = C.hi; g.textAlign = 'center'; g.fillText(k + 1, w * (k + 0.5) / 2, h / 2); g.textAlign = 'left'; });
-  drawTimeline(g, w, H - lineH(), lineH(), pos);
+  const each = (q, draw) => { for (const k of [0, 1]) { const p = pane(k, w); if (!p) continue; q.save(); q.beginPath(); q.rect(p[0], 0, p[1], h); q.clip(); q.translate(p[0], 0); draw(p[1], k); q.restore(); } };
+  still('page', g, w, H, [S.xy.types, S.xy.mute, recording, digest(S.xy.motion)].join(), q => {
+    rect(q, C.chrome, 0, 0, w, H); each(q, (pw, k) => drawPane(q, pw, h, k));
+    if (S.xy.types[0] < 0 && S.xy.types[1] < 0) [0, 1].forEach(k => { rect(q, C.display, k ? w / 2 + 1 : 0, 0, w / 2 - 1, h); type(q, 40 * U, 600); q.fillStyle = C.hi; q.textAlign = 'center'; q.fillText(k + 1, w * (k + 0.5) / 2, h / 2); q.textAlign = 'left'; });
+    drawTimeline(q, w, H - lineH(), lineH());
+  });
+  each(g, (pw, k) => drawMark(g, pw, h, k, held[k] || (plays ? K.unpackXy(S.xy.motion[k][Math.floor(pos)]) : null)));
+  drawPlayhead(g, w, H - lineH(), lineH(), pos / S.xy.motion[0].length);
 }
-function drawPane(g, w, h, k, now) {
+function drawPane(g, w, h, k) {               // the ground of one side, with its recorded moves
   const t = S.xy.types[k], steps = t === 1 || t === 2 || t === 4, nx = XY_COLS[t], ny = XY_ROWS[t], X = p => p.x * w, Y = p => (1 - p.y) * h;
   rect(g, C.display, 0, 0, w, h); type(g, Math.min(13 * U, w / nx / 2.9));
   for (let i = 0; i < nx; i++) {
@@ -783,7 +810,9 @@ function drawPane(g, w, h, k, now) {
   });
   g.globalAlpha = 1; type(g, 13 * U); g.fillStyle = C.dim; g.textAlign = 'center'; g.fillText(XY_X[t], w / 2, h - 14 * U);
   g.save(); g.translate(14 * U, h / 2); g.rotate(-Math.PI / 2); g.fillText(XY_Y[t], 0, 0); g.restore(); g.textAlign = 'left';
-  const on = now && now.type >= 0, name = K.xyNames[on ? now.type : t];
+}
+function drawMark(g, w, h, k, now) {           // where the finger or the recording is
+  const t = S.xy.types[k], X = p => p.x * w, Y = p => (1 - p.y) * h, on = now && now.type >= 0, name = K.xyNames[on ? now.type : t];
   if (on) {
     const c = xyColour(now.type);
     g.globalAlpha = 0.4; rect(g, c, X(now), 0, 1, h); rect(g, c, 0, Y(now), w, 1); g.globalAlpha = 1;
@@ -813,16 +842,18 @@ function drawPlayhead(g, w, y0, h, at) {
 function drawPadTime() {
   const [g, w, h] = fit($('padTime')); if (!w) return;
   const n = total(), ruler = 18 * U, top = ruler + 2, list = drum() ? S.drums.map(d => d.steps) : [S.steps[S.layer]], rowsN = drum() ? K.numDrums : bass() ? K.bassNotes : src().slices, rh = (h - ruler - 4) / rowsN, cw = w / n;
+  still('line', g, w, h, [S.layer, S.bars[S.layer], rowsN, digest(list)].join(), g => {
   drawRuler(g, w, 0, h, S.bars[S.layer]);
   list.forEach((steps, d) => steps.forEach((v, i) => {
     if (v < 0) return;
     let k = 1; while (i + k < n && steps[i + k] === K.HELD) k++;
     const row = drum() ? d : bass() ? rowsN - 1 - v : v; rect(g, colour(drum() ? d : v, rowsN), i * cw + 1, top + row * rh, Math.max(2, k * cw - 2), Math.max(2.5, rh - 1));
   }));
+  });
   const p = barNow(); drawPlayhead(g, w, 0, h, p < 0 ? -1 : p % S.bars[S.layer] / S.bars[S.layer]);
 }
 // Recorded moves over time: bars and beats, one row per side, and the up and down of each move inside its block
-function drawTimeline(g, w, y0, h, pos) {
+function drawTimeline(g, w, y0, h) {
   const { bars, motion, mute } = S.xy, n = motion[0].length, ruler = 18 * U, top = y0 + ruler, used = motion.map(m => m.some(Boolean)), two = used[0] && used[1], row = (h - ruler) / (two ? 2 : 1), step = Math.max(1, bars / 8);
   drawRuler(g, w, y0, h, bars);
   motion.forEach((m, k) => {
@@ -838,7 +869,6 @@ function drawTimeline(g, w, y0, h, pos) {
     }
   });
   if (!used[0] && !used[1]) { g.fillStyle = C.dim; g.textAlign = 'center'; g.fillText(recording ? 'Move on the pad to record' : w < 420 ? 'Press Rec and move on the pad' : 'Press Rec, then move on the pad. Your moves appear here', w / 2, top + (h - ruler) / 2); g.textAlign = 'left'; }
-  drawPlayhead(g, w, y0, h, pos / n);
 }
 
 // ---- the mixer page ----
@@ -872,27 +902,39 @@ const faderY = (m, db) => m.bottom - (db - K.faderLow) / (K.faderHigh - K.faderL
 const round = (g, c, x, y, w, h, r) => { g.fillStyle = c; g.beginPath(); g.roundRect ? g.roundRect(x, y, w, h, r) : g.rect(x, y, w, h); g.fill(); };
 function drawMix() {
   const [g, w, H] = fit($('mixPad')); if (!w) return;
-  const m = mixLayout(w, H); rect(g, C.chrome, 0, 0, w, H); falling = false;
-  STRIPS.forEach((l, s) => {
-    const x = s * m.sw, wide = m.sw > 120 * U, mid = x + m.sw / 2 + (wide ? 0 : 4), c = STRIP_HUES[s], { db, mute } = mixNow(l), y = faderY(m, db);
-    shownPeak[l] = Math.max(peaksNow[l], shownPeak[l] * 0.92); peaksNow[l] = 0; if (shownPeak[l] < 1e-4) shownPeak[l] = 0; else falling = true;
-    rect(g, s % 2 ? C.display : C.beat, x, 0, m.sw, m.h); g.globalAlpha = mute ? 0.35 : 1; rect(g, c, x, 0, m.sw, 3); g.globalAlpha = 1; if (s) rect(g, C.hi, x, 0, 1, m.h);
-    type(g, 16 * U, 600); g.textAlign = 'center'; g.fillStyle = mute ? C.dim : C.text; g.fillText(STRIP_NAMES[s], mid, 18 * U);
-    type(g, wide ? 12 * U : m.sw < 86 ? 10 : 11); g.textAlign = 'right';
-    for (const mark of m.bottom - m.top > 200 ? [12, 6, 0, -6, -12, -18, -24, -30, -36] : [12, 0, -12, -24, -36]) {
-      const my = faderY(m, mark), half = m.capW * 0.45; rect(g, mark ? C.hi : C.dim, mid - half, my - 0.5, half * 2, 1);
-      g.fillStyle = C.dim; g.fillText(mark === -36 ? '-\u221e' : (mark > 0 ? '+' : '') + mark, mid - m.capW / 2 - (wide ? 8 : 3), my);
-    }
-    const mx = mid + m.capW / 2 + (wide ? 14 * U : 5), mw = wide ? 10 * U : 6; rect(g, '#30343a', mx, m.top, mw, m.bottom - m.top);
-    if (shownPeak[l] > 0) { const ly = clamp(faderY(m, 20 * Math.log10(shownPeak[l])), m.top, m.bottom), over = faderY(m, 0); rect(g, c, mx, ly, mw, m.bottom - ly); if (ly < over) rect(g, '#e0503c', mx, ly, mw, over - ly); }
-    round(g, '#30343a', mid - 3, m.top, 6, m.bottom - m.top, 3); g.globalAlpha = mute ? 0.3 : 0.8; round(g, c, mid - 3, y, 6, m.bottom - y, 3); g.globalAlpha = 1;
-    round(g, C.display, mid - m.capW / 2 - 2, y - m.capH / 2 - 2, m.capW + 4, m.capH + 4, 5); round(g, mute ? C.hi : '#c9ced6', mid - m.capW / 2, y - m.capH / 2, m.capW, m.capH, 4); rect(g, C.display, mid - m.capW * 0.4, y - 1, m.capW * 0.8, 2);
-    type(g, 14 * U); g.textAlign = 'center'; g.fillStyle = C.text; g.fillText(db <= K.faderLow + 0.05 ? '-\u221e dB' : db.toFixed(1) + ' dB', mid, m.muteY - 12 * (desk ? Y : 1));
-    round(g, mute ? '#c04a3c' : '#30343a', mid - m.muteW / 2, m.muteY, m.muteW, m.mh, 3); type(g, 15 * U, mute ? 600 : 500); g.fillStyle = mute ? '#fff' : C.text; g.fillText('MUTE', mid, m.muteY + m.mh / 2 + 1); g.textAlign = 'left';
+  const m = mixLayout(w, H), now = STRIPS.map(mixNow), wide = m.sw > 120 * U, { bars, tracks } = S.mix, y0 = H - m.line, span = m.bottom - m.top; falling = false;
+  const midOf = s => (s + 0.5) * m.sw + (wide ? 0 : 4), mx = s => midOf(s) + m.capW / 2 + (wide ? 14 * U : 5), mw = wide ? 10 * U : 6;
+  still('page', g, w, H, [now.map(v => v.mute), digest(tracks)].join(), g => {
+    rect(g, C.chrome, 0, 0, w, H);
+    STRIPS.forEach((l, s) => {
+      const x = s * m.sw, mid = midOf(s), c = STRIP_HUES[s], mute = now[s].mute;
+      rect(g, s % 2 ? C.display : C.beat, x, 0, m.sw, m.h); g.globalAlpha = mute ? 0.35 : 1; rect(g, c, x, 0, m.sw, 3); g.globalAlpha = 1; if (s) rect(g, C.hi, x, 0, 1, m.h);
+      type(g, 16 * U, 600); g.textAlign = 'center'; g.fillStyle = mute ? C.dim : C.text; g.fillText(STRIP_NAMES[s], mid, 18 * U);
+      type(g, wide ? 12 * U : m.sw < 86 ? 10 : 11); g.textAlign = 'right';
+      for (const mark of span > 200 ? [12, 6, 0, -6, -12, -18, -24, -30, -36] : [12, 0, -12, -24, -36]) {
+        const my = faderY(m, mark), half = m.capW * 0.45; rect(g, mark ? C.hi : C.dim, mid - half, my - 0.5, half * 2, 1);
+        g.fillStyle = C.dim; g.fillText(mark === -36 ? '-\u221e' : (mark > 0 ? '+' : '') + mark, mid - m.capW / 2 - (wide ? 8 : 3), my);
+      }
+      rect(g, '#30343a', mx(s), m.top, mw, span); round(g, '#30343a', mid - 3, m.top, 6, span, 3);
+      round(g, mute ? '#c04a3c' : '#30343a', mid - m.muteW / 2, m.muteY, m.muteW, m.mh, 3); type(g, 15 * U, mute ? 600 : 500); g.textAlign = 'center'; g.fillStyle = mute ? '#fff' : C.text; g.fillText('MUTE', mid, m.muteY + m.mh / 2 + 1); g.textAlign = 'left';
+    });
+    drawMoves(g, w, y0, H, m.line, bars, tracks);
   });
-  // recorded moves: the line is the fader, red is muted
-  const { bars, tracks } = S.mix, n = tracks[0].length, y0 = H - m.line, top = y0 + 18 * U, row = (H - top) / 4, X = i => i / n * w, step = Math.max(1, bars / 8);
-  drawRuler(g, w, y0, m.line, bars);
+  type(g, 14 * U); g.textAlign = 'center';
+  STRIPS.forEach((l, s) => {
+    const mid = midOf(s), c = STRIP_HUES[s], { db, mute } = now[s], y = faderY(m, db);
+    shownPeak[l] = Math.max(peaksNow[l], shownPeak[l] * 0.85); peaksNow[l] = 0; if (shownPeak[l] < 1e-4) shownPeak[l] = 0; else falling = true;
+    if (shownPeak[l] > 0) { const ly = clamp(faderY(m, 20 * Math.log10(shownPeak[l])), m.top, m.bottom), over = faderY(m, 0); rect(g, c, mx(s), ly, mw, m.bottom - ly); if (ly < over) rect(g, '#e0503c', mx(s), ly, mw, over - ly); }
+    g.globalAlpha = mute ? 0.3 : 0.8; round(g, c, mid - 3, y, 6, m.bottom - y, 3); g.globalAlpha = 1;
+    round(g, C.display, mid - m.capW / 2 - 2, y - m.capH / 2 - 2, m.capW + 4, m.capH + 4, 5); round(g, mute ? C.hi : '#c9ced6', mid - m.capW / 2, y - m.capH / 2, m.capW, m.capH, 4); rect(g, C.display, mid - m.capW * 0.4, y - 1, m.capW * 0.8, 2);
+    g.fillStyle = C.text; g.fillText(db <= K.faderLow + 0.05 ? '-\u221e dB' : db.toFixed(1) + ' dB', mid, m.muteY - 12 * (desk ? Y : 1));
+  });
+  g.textAlign = 'left';
+  drawPlayhead(g, w, y0, m.line, playing ? barNow() % bars / bars : -1);
+}
+function drawMoves(g, w, y0, H, line0, bars, tracks) {      // recorded moves: the line is the fader, red is muted
+  const n = tracks[0].length, top = y0 + 18 * U, row = (H - top) / 4, X = i => i / n * w, step = Math.max(1, bars / 8);
+  drawRuler(g, w, y0, line0, bars);
   STRIPS.forEach((l, s) => {
     const t = tracks[l], y = top + s * row, c = STRIP_HUES[s]; rect(g, C.line, 0, y, w, 1);
     for (let a = 0, b; a < n; a = b) {
@@ -909,7 +951,6 @@ function drawMix() {
     }
     type(g, 12 * U); g.fillStyle = C.dim; g.fillText(STRIP_NAMES[s], 6, y + row / 2 + 1);
   });
-  drawPlayhead(g, w, y0, m.line, playing ? barNow() % bars / bars : -1);
 }
 
 // ---- controls ----
@@ -1014,7 +1055,9 @@ const info = () => {
 };
 const phoneInfo = () => say(bass() || drum() ? '' : tape().clip ? src().length.toFixed(2) + ' s, ' + src().name : 'Open a recording to chop');
 let dirty = true, saveTimer = 0;
-const paint = () => { dirty = true; };
+let looping = false, drawn = 0, wasPlaying = null;
+const wake = () => { if (!looping) { looping = true; requestAnimationFrame(frame); } };      // the loop runs only while something moves
+const paint = () => { dirty = true; wake(); };
 function touch() { paint(); sendFx(); render(); renderPads(); clearTimeout(saveTimer); saveTimer = setTimeout(store, 600); }   // a value moved
 function changed() { sync(); touch(); }                                                                // the layout may have changed too
 function sync() {
@@ -1041,22 +1084,27 @@ function sync() {
   rails.forEach(f => f()); sliders.forEach(f => f()); knobs.forEach(f => f()); paint();
 }
 let lastStep = -1;
-function frame() {
-  if (screen === 'xy') { recordMix(); recordMove(); if (dirty) drawOverview(); if (dirty || playing) drawXy(); dirty = false; requestAnimationFrame(frame); return; }
-  recordMix();
-  if (screen === 'mix') { if (dirty) drawOverview(); if (dirty || playing || falling) drawMix(); dirty = false; requestAnimationFrame(frame); return; }
-  if (recording && screen === 'pads') drawPadTime();
-  const p = barNow(), now = p < 0 ? -1 : Math.floor(p * S.per[S.layer] + 1e-6) % total();
-  if (dirty || now !== lastStep) {
-    if (screen === 'pads') { const list = padList(); [...$('padGrid').children].forEach((b, k) => { const i = list[k]; b.classList.toggle('now', now >= 0 && !S.mute[S.layer] && !gone(i) && cellAt(i, now) > 0); }); }
-    if (dirty) drawOverview();
-    drawWave(now); drawGrid(now); if (dirty) rails.forEach(f => f());
-    const pg = now < 0 ? -1 : Math.floor(now / cols());
-    [...$('pages').children].forEach((b, i) => b.classList.toggle('now', i === pg));
+function frame(t) {
+  const busy = () => playing || wantPlay || recording || falling;
+  if (!dirty && busy() && playing === wasPlaying && t - drawn < 30) { requestAnimationFrame(frame); return; }      // 30 pictures a second, and at once when something is touched
+  drawn = t; if (playing !== wasPlaying) dirty = true; wasPlaying = playing;
+  recordMix(); recordMove();
+  if (screen === 'xy' || screen === 'mix') { if (dirty) drawOverview(); if (screen === 'xy') drawXy(); else drawMix(); }
+  else {
+    if (recording && screen === 'pads') drawPadTime();
+    const p = barNow(), now = p < 0 ? -1 : Math.floor(p * S.per[S.layer] + 1e-6) % total();
+    if (dirty || now !== lastStep) {
+      if (screen === 'pads') { const list = padList(); [...$('padGrid').children].forEach((b, k) => { const i = list[k]; b.classList.toggle('now', now >= 0 && !S.mute[S.layer] && !gone(i) && cellAt(i, now) > 0); }); }
+      if (dirty) drawOverview();
+      drawWave(now); drawGrid(now); if (dirty) rails.forEach(f => f());
+      const pg = now < 0 ? -1 : Math.floor(now / cols());
+      [...$('pages').children].forEach((b, i) => b.classList.toggle('now', i === pg));
+    }
+    if (dirty || playing) drawFilter();
+    lastStep = now; falling = false;
   }
-  if (dirty || playing) drawFilter();
-  dirty = false; lastStep = now;
-  requestAnimationFrame(frame);
+  dirty = false;
+  if (busy()) requestAnimationFrame(frame); else looping = false;
 }
 function chooseLayout() {
   // a computer keeps this layout even in a low window (Windows at 150 % leaves about 540 px): it gets flatter, and scrolls only below 500 px
@@ -1163,6 +1211,6 @@ document.addEventListener('visibilitychange', () => { if (document.hidden) store
     scrollTo = scrolls[S.layer];
   }
   S.drums.forEach((t, i) => t.builtIn === -2 ? setHit(i, -2, 'Empty') : t.builtIn < 0 && was && was.hits[i] ? setHit(i, -1, t.name, was.hits[i]) : setHit(i, Math.max(0, t.builtIn), K.drumNames[Math.max(0, t.builtIn)]));
-  chooseLayout(); requestAnimationFrame(frame);
+  chooseLayout(); wake();
 })();
 }

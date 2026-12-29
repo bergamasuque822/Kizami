@@ -202,6 +202,18 @@ void KizamiLook::drawRotarySlider (juce::Graphics& g, int x, int y, int w, int h
 }
 
 //==============================================================================
+// 動いた所だけを描き直すための道具
+static juce::Rectangle<int> around (juce::Rectangle<float> r, int margin = 1) { return r.getSmallestIntegerContainer().expanded (margin); }
+static juce::Rectangle<int> headAt (juce::Rectangle<float> all, float position) { return position < 0 ? juce::Rectangle<int>() : around (all.withWidth (12).withX (all.getX() + all.getWidth() * position - 6)); }
+static float scaleOf (juce::Graphics& g) { return g.getInternalContext().getPhysicalPixelScaleFactor(); }
+template <typename Points> static juce::uint64 digest (const Points& points, int n, juce::uint64 key)
+{
+    for (int i = 0; i < n; ++i) key = (key ^ points[(size_t) i].load (std::memory_order_relaxed)) * 1099511628211ull;
+    return key;
+}
+static juce::Path outline (const juce::Path& p, float width, float scale) { juce::Path o; juce::PathStrokeType (width).createStrokedPath (o, p, {}, scale); return o; }
+
+//==============================================================================
 Overview::Overview (KizamiProcessor& p) : proc (p), thumb (1024, p.formats, cache)
 {
     thumb.addChangeListener (this);
@@ -376,7 +388,15 @@ void SliceView::tick()
     const auto& s = proc.engine.samplers[(size_t) proc.source()];
     const int p = s.shown;
     const float q = s.shownPos;
-    if (p != playing || (p >= 0 && q != pos)) { playing = p; pos = q; repaint(); }
+    if (p == playing && (p < 0 || q == pos)) return;
+    const float w = (float) getWidth();
+    auto line = [&] (float at) { repaint ((int) (at * w) - 1, 0, 4, getHeight()); };
+    auto slice = [&] (int i) { if (juce::isPositiveAndBelow (i, view.numSlices)) { const int a = (int) (view.bounds[(size_t) i] * w); repaint (a - 1, 0, (int) (view.bounds[(size_t) i + 1] * w) - a + 3, getHeight()); } };
+    if (playing >= 0) line (pos);
+    if (p >= 0) line (q);
+    if (p != playing) { slice (playing); slice (p); }
+    playing = p;
+    pos = q;
 }
 
 int SliceView::boundAt (int x) const
@@ -403,7 +423,8 @@ void SliceView::paint (juce::Graphics& g)
         if (on) { g.setColour (c.withAlpha (0.13f)); g.fillRect (a, 0.0f, b - a, h); }
         const bool gone = view.removed[(size_t) i];
         g.setColour (gone ? cLine : on ? c.brighter (0.2f) : cWave.withAlpha (0.8f));
-        for (int x = (int) a; x < (int) b && x < (int) peaks.size(); ++x)
+        const auto clip = g.getClipBounds();
+        for (int x = juce::jmax ((int) a, clip.getX()); x < (int) b && x < (int) peaks.size() && x < clip.getRight(); ++x)
         {
             const float v = juce::jmax (1.0f, peaks[(size_t) x] * (h - top - 8.0f));
             g.fillRect ((float) x, mid - v * 0.5f, 1.0f, v);
@@ -523,7 +544,10 @@ void StepGrid::tick()
     const auto& ln = proc.engine.lane (layer);
     const int s = ln.shownStep - bar * perBar, p = ln.shown, b = proc.beatsPerBar;
     const int now = juce::isPositiveAndBelow (s, perBar) ? s : -1;
-    if (now != step || p != playing || b != beats) { step = now; playing = p; beats = b; repaint(); }
+    if (b != beats) { beats = b; repaint(); }
+    auto column = [this] (int st) { if (st >= 0) repaint (around (cell (st, top).withHeight ((float) getHeight()), 4)); };
+    if (now != step) { column (step); column (now); step = now; }
+    if (p != playing) { playing = p; repaint (0, 0, padW, getHeight()); }
 }
 
 void StepGrid::paint (juce::Graphics& g)
@@ -665,13 +689,33 @@ void StepGrid::mouseDrag (const juce::MouseEvent& e)
 void BassView::refresh()
 {
     const int s = proc.getBass().sound;
-    if (s == sound && ! wave.empty()) return;
+    if (s == sound && waveNote == note && ! wave.empty()) return;
     sound = s;
-    BassVoice v;                                   // 0.5秒ぶんを実際に鳴らして形にする
-    v.start (sound, bassLowest + note, 24000.0);
-    wave.resize (12000);
-    for (auto& x : wave) x = (float) v.tick (1.0);
+    waveNote = note;
+    build();
     repaint();
+}
+
+// 0.5秒ぶんを実際に鳴らして、横1画素ごとの幅にまとめる
+void BassView::build()
+{
+    constexpr int length = 12000;
+    wide = juce::jmax (1, getWidth());
+    BassVoice v;
+    v.start (sound, bassLowest + note, 24000.0);
+    wave.assign ((size_t) wide * 2, 0.0f);
+    float last = 0;
+    for (int i = 0, x = -1; i < length; ++i)
+    {
+        const float s = (float) v.tick (1.0);
+        const int to = (int) ((juce::int64) i * wide / length);
+        auto &lo = wave[(size_t) to * 2], &hi = wave[(size_t) to * 2 + 1];
+        if (to != x) { x = to; lo = juce::jmin (last, s); hi = juce::jmax (last, s); }      // 前の列とつなげる
+        lo = juce::jmin (lo, s);
+        hi = juce::jmax (hi, s);
+        last = s;
+    }
+    lineScale = 0;
 }
 
 void BassView::tick()
@@ -679,7 +723,7 @@ void BassView::tick()
     const int now = proc.engine.bass.shown;
     if (now == lit) return;
     lit = now;
-    if (now >= 0 && now != note) { note = now; sound = -1; refresh(); }
+    if (now >= 0 && now != note) { note = now; refresh(); }
     repaint();
 }
 
@@ -689,15 +733,18 @@ void BassView::paint (juce::Graphics& g)
     g.fillAll (cDisplay);
     g.setColour (cLine);
     g.fillRect (0.0f, mid, w, 1.0f);
-    juce::Path p;
-    const int n = (int) wave.size();
-    for (int i = 0; i < n; ++i)
+    if (wide != getWidth()) { build(); }
+    if (const float scale = scaleOf (g); scale != lineScale)      // 列ごとの幅を、上の縁と下の縁にして塗る
     {
-        const float x = (float) i / (float) n * w, y = mid - juce::jlimit (-1.0f, 1.0f, wave[(size_t) i] * 1.35f) * (h * 0.5f - 6.0f);
-        if (i == 0) p.startNewSubPath (x, y); else p.lineTo (x, y);
+        lineScale = scale;
+        line.clear();
+        auto y = [&] (float v) { return mid - juce::jlimit (-1.0f, 1.0f, v * 1.35f) * (h * 0.5f - 6.0f); };
+        for (int x = 0; x < wide; ++x) { const float at = y (wave[(size_t) x * 2 + 1]) - 0.65f; if (x == 0) line.startNewSubPath (0.0f, at); else line.lineTo ((float) x + 0.5f, at); }
+        for (int x = wide; --x >= 0;) line.lineTo ((float) x + 0.5f, y (wave[(size_t) x * 2]) + 0.65f);
+        line.closeSubPath();
     }
     g.setColour (lit >= 0 ? noteColour (note).brighter (0.2f) : noteColour (note).withMultipliedAlpha (0.8f));
-    g.strokePath (p, juce::PathStrokeType (1.3f));
+    g.fillPath (line);
     g.setColour (cDim);
     g.setFont (font (13.0f));
     g.drawText (KizamiProcessor::noteName (note, proc.getBass().root), getWidth() - 70, 4, 62, 16, juce::Justification::centredRight);
@@ -730,7 +777,11 @@ void DrumGrid::tick()
 {
     const int s = proc.engine.shownDrumStep - bar * perBar, p = proc.engine.shownDrums, b = proc.beatsPerBar;
     const int now = juce::isPositiveAndBelow (s, perBar) ? s : -1;
-    if (now != step || p != playing || b != beats) { step = now; playing = p; beats = b; repaint(); }
+    if (b != beats) { beats = b; repaint(); }
+    auto column = [this] (int st) { if (st >= 0) repaint (around (cell (st, 0).withHeight ((float) getHeight()), 4)); };
+    if (now != step) { column (step); column (now); step = now; }
+    for (int t = 0; t < numDrums; ++t) if (((p ^ playing) >> t) & 1) repaint (around (cell (0, t).withX (0).withWidth ((float) padW)));
+    playing = p;
 }
 
 void DrumGrid::paint (juce::Graphics& g)
@@ -845,7 +896,13 @@ void PadGrid::tick()
 {
     if (! isVisible()) return;
     const int now = layer == drumLayer ? proc.engine.shownDrums.load() : proc.engine.lane (layer).shown.load();
-    if (now != lit) { lit = now; repaint(); }
+    if (now == lit) return;
+    for (int i = 0; i < count; ++i)
+    {
+        auto on = [&] (int value) { return layer == drumLayer ? ((value >> i) & 1) != 0 : value == valueOf (i); };
+        if (on (now) != on (lit)) repaint (area (i));
+    }
+    lit = now;
 }
 
 void PadGrid::paint (juce::Graphics& g)
@@ -1077,6 +1134,7 @@ int FilterView::nearest (juce::Point<float> p) const
 
 void FilterView::tick()
 {
+    if (! isVisible()) return;
     // 直近の音を周波数に分ける。画面を開いている間だけ計算する
     const auto& scope = proc.engine.scopes[(size_t) layer];
     const int end = scope.pos.load (std::memory_order_acquire);
@@ -1133,11 +1191,22 @@ void FilterView::paint (juce::Graphics& g)
     if (! quiet)
     {
         const float rate = (float) juce::jmax (8000.0, proc.getSampleRate());
-        juce::Path p;
-        p.startNewSubPath (0, h);
-        for (float x = 0; x <= w; x += 2.0f)
+        if (rate != columnsRate || columns.size() != (size_t) ((int) w / 2 + 1))
         {
-            const float b0 = hzOf (x) / rate * (float) size, b1 = hzOf (x + 2.0f) / rate * (float) size;
+            columnsRate = rate;
+            columns.clear();
+            for (int i = 0; i <= (int) w / 2; ++i)
+            {
+                const float x = (float) i * 2.0f;
+                columns.push_back ({ hzOf (x) / rate * (float) size, hzOf (x + 2.0f) / rate * (float) size, 4.5f * std::log2 (juce::jmax (20.0f, hzOf (x)) / 1000.0f) });      // 高域ほど持ち上げて見やすく
+            }
+        }
+        juce::Path p;
+        p.preallocateSpace ((int) columns.size() * 3 + 12);
+        p.startNewSubPath (0, h);
+        for (size_t c = 0; c < columns.size(); ++c)
+        {
+            const float x = (float) c * 2.0f, b0 = columns[c].from, b1 = columns[c].to;
             float db = -100.0f;
             if (b1 - b0 < 1.0f)
             {
@@ -1146,7 +1215,7 @@ void FilterView::paint (juce::Graphics& g)
             }
             else
                 for (int i = (int) b0; i <= (int) b1 && i < (int) level.size(); ++i) db = juce::jmax (db, level[(size_t) i]);
-            db += 4.5f * std::log2 (juce::jmax (20.0f, hzOf (x)) / 1000.0f);      // 高域ほど持ち上げて見やすく
+            db += columns[c].tilt;
             p.lineTo (x, juce::jlimit (0.0f, h, juce::jmap (db, -6.0f, -78.0f, 0.0f, h)));
         }
         p.lineTo (w, h);
@@ -1155,20 +1224,25 @@ void FilterView::paint (juce::Graphics& g)
         g.fillPath (p);
     }
 
-    juce::Path curve;
-    for (float x = 0; x <= w; x += 1.5f)
+    if (const std::array<float, 5> key { bands[0].param->getValue(), bands[1].param->getValue(), w, h, scaleOf (g) }; key != curveKey)
     {
-        const float y = juce::jmin (h + 4.0f, yOf (gainAt (hzOf (x))));
-        if (x == 0) curve.startNewSubPath (x, y); else curve.lineTo (x, y);
+        curveKey = key;
+        juce::Path line;
+        for (float x = 0; x <= w; x += 1.5f)
+        {
+            const float y = juce::jmin (h + 4.0f, yOf (gainAt (hzOf (x))));
+            if (x == 0) line.startNewSubPath (x, y); else line.lineTo (x, y);
+        }
+        curve = outline (line, 1.6f, key[4]);
+        under = line;
+        under.lineTo (w, h + 4.0f);
+        under.lineTo (0, h + 4.0f);
+        under.closeSubPath();
     }
-    auto fill = curve;
-    fill.lineTo (w, h + 4.0f);
-    fill.lineTo (0, h + 4.0f);
-    fill.closeSubPath();
     g.setColour (cAccent.withAlpha (0.09f));
-    g.fillPath (fill);
+    g.fillPath (under);
     g.setColour (cAccent);
-    g.strokePath (curve, juce::PathStrokeType (1.6f));
+    g.fillPath (curve);
 
     for (int b = 0; b < 2; ++b)
     {
@@ -1457,7 +1531,7 @@ void PadTimeline::tick()
     if (! isVisible()) return;
     const int layer = proc.layer;
     const int step = layer == drumLayer ? proc.engine.shownDrumStep.load() : proc.engine.lane (layer).shownStep.load();
-    if (step != shown) { shown = step; repaint(); }
+    if (step != shown) { shown = step; repaint(); }      // 叩いた音が増えることもあるので、全体を描く
 }
 
 void PadTimeline::paint (juce::Graphics& g)
@@ -1511,12 +1585,19 @@ juce::RangedAudioParameter* MixView::param (int strip, const char* id) const { r
 juce::Rectangle<float> MixView::strip (int i) const { const float w = (float) getWidth() / numLayers; return { w * (float) i, 0, w, (float) (getHeight() - timeline - 4) }; }
 juce::Rectangle<float> MixView::track (int i) const { const auto s = strip (i); return { s.getCentreX() - 3.0f, 58.0f, 6.0f, s.getHeight() - 58.0f - 84.0f }; }
 juce::Rectangle<float> MixView::muteArea (int i) const { const auto s = strip (i); return juce::Rectangle<float> (110, 32).withCentre ({ s.getCentreX(), s.getBottom() - 26.0f }); }
+juce::Rectangle<float> MixView::meterArea (int i) const { const auto t = track (i); return { t.getCentreX() + 44.0f, t.getY(), 10.0f, t.getHeight() }; }
 float MixView::yOf (int i, float db) const { const auto t = track (i); return t.getBottom() - (db - faderLow) / (faderHigh - faderLow) * t.getHeight(); }
 
 void MixView::tick()
 {
+    if (! isVisible()) return;
     const float at = proc.engine.shownMix;
-    bool changed = at != playing;
+    const auto moves = getLocalBounds().removeFromBottom (timeline);
+    if (at != playing)
+    {
+        if (proc.engine.recording) repaint (moves);
+        else { repaint (headAt (moves.toFloat(), playing)); repaint (headAt (moves.toFloat(), at)); }
+    }
     playing = at;
     for (int i = 0; i < numLayers; ++i)
     {
@@ -1526,12 +1607,17 @@ void MixView::tick()
         const float db = own ? param (i, "volume")->convertFrom0to1 (param (i, "volume")->getValue()) : proc.engine.shownDb[k].load();
         const bool m = at < 0 ? param (i, "mute")->getValue() > 0.5f : proc.engine.shownMute[k].load();
         const float peak = proc.engine.meter[k].exchange (0.0f), level = peak > levels[(size_t) i] ? peak : levels[(size_t) i] * 0.86f;
-        changed |= db != shownDb[(size_t) i] || m != shownMute[(size_t) i] || std::abs (level - levels[(size_t) i]) > 1.0e-4f;
+        if (db != shownDb[(size_t) i] || m != shownMute[(size_t) i]) repaint (around (strip (i)));
+        else if (std::abs (level - levels[(size_t) i]) > 1.0e-4f)      // メーターは、先が動いた所だけ
+        {
+            auto y = [&] (float v) { const auto a = meterArea (i); return v <= 0 ? a.getBottom() : juce::jlimit (a.getY(), a.getBottom(), yOf (i, 20.0f * std::log10 (v))); };
+            const float a = y (level < 1.0e-4f ? 0.0f : level), b = y (levels[(size_t) i]);
+            if (a != b) repaint (around (meterArea (i).withTop (juce::jmin (a, b)).withBottom (juce::jmax (a, b))));
+        }
         shownDb[(size_t) i] = db;
         shownMute[(size_t) i] = m;
         levels[(size_t) i] = level < 1.0e-4f ? 0.0f : level;
     }
-    if (changed && isVisible()) repaint();
 }
 
 void MixView::setDb (int i, float db)
@@ -1607,6 +1693,7 @@ void MixView::paint (juce::Graphics& g)
     for (int i = 0; i < numLayers; ++i)
     {
         const auto s = strip (i), t = track (i);
+        if (! g.clipRegionIntersects (around (s))) continue;
         const auto c = mixColour (i);
         const bool m = shownMute[(size_t) i];
         const float db = shownDb[(size_t) i], y = yOf (i, db);
@@ -1628,7 +1715,7 @@ void MixView::paint (juce::Graphics& g)
             g.setColour (cDim);
             g.drawText (mark == -36 ? juce::String (juce::CharPointer_UTF8 ("-\xe2\x88\x9e")) : mark > 0 ? "+" + juce::String (mark) : juce::String (mark), juce::Rectangle<float> (t.getCentreX() - 70.0f, my - 8.0f, 36.0f, 16.0f), juce::Justification::centredRight);
         }
-        const juce::Rectangle<float> meter (t.getCentreX() + 44.0f, t.getY(), 10.0f, t.getHeight());      // 出ている音の大きさ
+        const auto meter = meterArea (i);          // 出ている音の大きさ
         g.setColour (cControl);
         g.fillRect (meter);
         const float level = levels[(size_t) i];
@@ -1664,54 +1751,74 @@ void MixView::paint (juce::Graphics& g)
 
     // 記録した動き。線がフェーダーの高さ、赤い所が MUTE
     const auto all = getLocalBounds().removeFromBottom (timeline).toFloat();
+    if (! g.clipRegionIntersects (all.getSmallestIntegerContainer())) return;
     const int bars = proc.engine.mixBars, n = bars * motionPerBar, stride = juce::jmax (1, bars / 8);
     paintRuler (g, all, bars, juce::jmax (1, proc.beatsPerBar.load()));
     const float w = all.getWidth(), top = all.getY() + rulerH, row = (all.getBottom() - top) / (float) numLayers;
+    juce::uint64 key = 14695981039346656037ull + (juce::uint64) bars + ((juce::uint64) getWidth() << 16) + ((juce::uint64) (scaleOf (g) * 1000) << 32);
+    for (int l : mixOrder) key = digest (proc.engine.mix[(size_t) l], n, key);
+    if (key != lanesKey)
+    {
+        lanesKey = key;
+        for (int i = 0; i < numLayers; ++i)
+        {
+            const auto& track = proc.engine.mix[(size_t) mixOrder[i]];
+            auto& lane = lanes[(size_t) i];
+            lane = {};
+            const float y = top + row * (float) i;
+            auto x = [&] (int at) { return w * (float) at / (float) n; };
+            for (int a = 0; a < n;)                // MUTE の帯
+            {
+                const auto kind = track[(size_t) a].load() >> 16;
+                int b = a;
+                while (b < n && (track[(size_t) b].load() >> 16) == kind) ++b;
+                if (kind != 0) (kind == 2 ? lane.muted : lane.open).push_back ({ x (a), y + 1, x (juce::jmax (a + 1, b)) - x (a), row - 1 });
+                a = juce::jmax (a + 1, b);
+            }
+            for (int a = 0; a < n;)                // フェーダーの線
+            {
+                if (! hasFader (track[(size_t) a])) { ++a; continue; }
+                juce::Path line, under;
+                int b = a;
+                float ly = 0;
+                for (; b < n && hasFader (track[(size_t) b]); b += (b + stride < n && hasFader (track[(size_t) (b + stride)])) ? stride : 1)
+                {
+                    ly = y + row - 2 - (faderOf (track[(size_t) b]) - faderLow) / (faderHigh - faderLow) * (row - 4);
+                    if (b == a) { line.startNewSubPath (x (a), ly); under.startNewSubPath (x (a), y + row); }
+                    line.lineTo (x (b), ly);
+                    under.lineTo (x (b), ly);
+                }
+                if (b == a) { ++a; continue; }     // 描いている間に消された
+                line.lineTo (x (b), ly);
+                under.lineTo (x (b), ly);
+                under.lineTo (x (b), y + row);
+                under.closeSubPath();
+                lane.moves.push_back ({ outline (line, 1.5f, scaleOf (g)), under });
+                a = b;
+            }
+        }
+    }
     for (int i = 0; i < numLayers; ++i)
     {
-        const auto& track = proc.engine.mix[(size_t) mixOrder[i]];
+        const auto& lane = lanes[(size_t) i];
         const auto c = mixColour (i);
         const float y = top + row * (float) i;
         g.setColour (cLine);
         g.fillRect (0.0f, y, w, 1.0f);
-        auto x = [&] (int at) { return w * (float) at / (float) n; };
-        for (int a = 0; a < n;)                    // MUTE の帯
+        g.setColour (c.withAlpha (0.16f));
+        for (auto& box : lane.open) g.fillRect (box);
+        for (auto& box : lane.muted)
         {
-            const auto kind = track[(size_t) a].load() >> 16;
-            int b = a;
-            while (b < n && (track[(size_t) b].load() >> 16) == kind) ++b;
-            if (kind == 2)
-            {
-                const juce::Rectangle<float> box (x (a), y + 1, x (b) - x (a), row - 1);
-                g.setColour (cMute.withAlpha (0.55f));
-                g.fillRect (box);
-                if (box.getWidth() > 44) { g.setColour (cText); g.setFont (font (13.0f)); g.drawText ("MUTE", box.withTrimmedRight (6), juce::Justification::centredRight); }
-            }
-            else if (kind == 1) { g.setColour (c.withAlpha (0.16f)); g.fillRect (x (a), y + 1, x (b) - x (a), row - 1); }
-            a = b;
+            g.setColour (cMute.withAlpha (0.55f));
+            g.fillRect (box);
+            if (box.getWidth() > 44) { g.setColour (cText); g.setFont (font (13.0f)); g.drawText ("MUTE", box.withTrimmedRight (6), juce::Justification::centredRight); }
         }
-        for (int a = 0; a < n;)                    // フェーダーの線
+        for (auto& m : lane.moves)
         {
-            if (! hasFader (track[(size_t) a])) { ++a; continue; }
-            juce::Path line, under;
-            int b = a;
-            float ly = 0;
-            for (; b < n && hasFader (track[(size_t) b]); b += (b + stride < n && hasFader (track[(size_t) (b + stride)])) ? stride : 1)
-            {
-                ly = y + row - 2 - (faderOf (track[(size_t) b]) - faderLow) / (faderHigh - faderLow) * (row - 4);
-                if (b == a) { line.startNewSubPath (x (a), ly); under.startNewSubPath (x (a), y + row); }
-                line.lineTo (x (b), ly);
-                under.lineTo (x (b), ly);
-            }
-            line.lineTo (x (b), ly);
-            under.lineTo (x (b), ly);
-            under.lineTo (x (b), y + row);
-            under.closeSubPath();
             g.setColour (c.withAlpha (0.28f));
-            g.fillPath (under);
+            g.fillPath (m.under);
             g.setColour (c);
-            g.strokePath (line, juce::PathStrokeType (1.5f));
-            a = b;
+            g.fillPath (m.line);
         }
         g.setColour (cDim);
         g.setFont (font (13.0f));
@@ -1725,8 +1832,22 @@ static const char* const xyAxisY[numXy] = { "RESONANCE", "CHOP", "PITCH", "AMOUN
 static const int xyZonesX[numXy] = { 2, 6, 5, 4, 5, 4, 4 }, xyZonesY[numXy] = { 4, 4, 5, 4, 4, 4, 4 };
 static juce::Colour xyColour (int type) { return sliceColour (type, numXy); }
 
+void XyPad::repaintMark (int slot, juce::uint32 packed)
+{
+    const auto a = area (slot);
+    const auto p = unpackXy (packed);
+    if (a.isEmpty()) return;
+    repaint (around (a.withTrimmedLeft (34).withHeight (22).translated (0, 10)));      // 左上の値
+    if (p.type < 0) return;
+    const juce::Point<float> at (a.getX() + p.x * a.getWidth(), a.getY() + (1.0f - p.y) * a.getHeight());
+    repaint (around ({ at.x, a.getY(), 1.0f, a.getHeight() }).getIntersection (around (a)));
+    repaint (around ({ a.getX(), at.y, a.getWidth(), 1.0f }).getIntersection (around (a)));
+    repaint (around (juce::Rectangle<float> (24, 24).withCentre (at)).getIntersection (around (a)));
+}
+
 void XyPad::tick()
 {
+    if (! isVisible()) return;
     // 触れている間は、音の処理を待たずに指の位置を描く
     std::array<juce::uint32, xySlots> now;
     for (int k = 0; k < xySlots; ++k)
@@ -1735,7 +1856,15 @@ void XyPad::tick()
         now[(size_t) k] = value ("on") > 0.5f ? packXy ({ proc.xyEffect (k), value ("x"), value ("y") }) : proc.engine.shownXy[(size_t) k].load();
     }
     const float at = proc.engine.shownMotion;
-    if (now != shown || at != playing) { shown = now; playing = at; if (isVisible()) repaint(); }
+    const auto moves = getLocalBounds().removeFromBottom (timeline);
+    if (proc.engine.recording && (now != shown || at != playing)) repaint();      // 書き込んでいる間は、軌跡も伸びていく
+    else
+    {
+        for (int k = 0; k < xySlots; ++k) if (now[(size_t) k] != shown[(size_t) k]) { repaintMark (k, shown[(size_t) k]); repaintMark (k, now[(size_t) k]); }
+        if (at != playing) { repaint (headAt (moves.toFloat(), playing)); repaint (headAt (moves.toFloat(), at)); }
+    }
+    shown = now;
+    playing = at;
 }
 
 void XyPad::set (int slot, const char* id, float v)
@@ -1794,7 +1923,7 @@ void XyPad::paintPane (juce::Graphics& g, int slot)
 {
     const auto a = area (slot);
     const int type = proc.xyEffect (slot);
-    if (a.isEmpty()) return;
+    if (a.isEmpty() || ! g.clipRegionIntersects (a.getSmallestIntegerContainer())) return;
     g.saveState();
     g.reduceClipRegion (a.toNearestInt());
     g.setColour (cDisplay);
@@ -1816,17 +1945,30 @@ void XyPad::paintPane (juce::Graphics& g, int slot)
     auto at = [&a] (const XyPoint& p) { return juce::Point<float> (a.getX() + p.x * a.getWidth(), a.getY() + (1.0f - p.y) * a.getHeight()); };
     const int n = proc.engine.motionBars * motionPerBar;
     const bool muted = proc.params.getRawParameterValue ("xy_mute")->load() > 0.5f;
-    for (int k = 0; k < xySlots; ++k)              // 記録した動き。1つだけ出しているときは、もう片方の記録も薄く重ねる
+    const int stride = juce::jmax (1, proc.engine.motionBars / 8);
+    juce::uint64 key = 14695981039346656037ull + (juce::uint64) (a.getX() + a.getWidth() * 4096) + ((juce::uint64) (scaleOf (g) * 1000) << 32);
+    for (int k = 0; k < xySlots; ++k) if (k == slot || proc.xyEffect (k) < 0) key = digest (proc.engine.motion[(size_t) k], n, key * 31 + (juce::uint64) k + 1);
+    auto& trail = trails[(size_t) slot];
+    if (key != trailsKey[(size_t) slot])           // 記録した動き。1つだけ出しているときは、もう片方の記録も薄く重ねる
     {
-        if (k != slot && proc.xyEffect (k) >= 0) continue;
-        XyPoint before;
-        for (int i = 0; i < n; i += juce::jmax (1, proc.engine.motionBars / 8))
+        trailsKey[(size_t) slot] = key;
+        trail.clear();
+        for (int k = 0; k < xySlots; ++k)
         {
-            const auto p = unpackXy (proc.engine.motion[(size_t) k][(size_t) i]);
-            if (p.type >= 0 && before.type == p.type) { g.setColour (xyColour (p.type).withAlpha (muted ? 0.15f : p.type == type ? 0.55f : 0.25f)); g.drawLine ({ at (before), at (p) }, 1.6f); }
-            before = p;
+            if (k != slot && proc.xyEffect (k) >= 0) continue;
+            juce::Path line;
+            int was = -1;
+            auto finish = [&] { if (was >= 0 && ! line.isEmpty()) trail.push_back ({ outline (line, 1.6f, scaleOf (g)), was }); line.clear(); };
+            for (int i = 0; i < n; i += stride)
+            {
+                const auto p = unpackXy (proc.engine.motion[(size_t) k][(size_t) i]);
+                if (p.type != was) { finish(); was = p.type; if (was >= 0) line.startNewSubPath (at (p)); }
+                else if (was >= 0) line.lineTo (at (p));
+            }
+            finish();
         }
     }
+    for (auto& t : trail) { g.setColour (xyColour (t.type).withAlpha (muted ? 0.15f : t.type == type ? 0.55f : 0.25f)); g.fillPath (t.line); }
     g.setColour (cDim);
     g.setFont (font (14.0f));
     g.drawText (xyAxisX[type], juce::Rectangle<float> (a.getX(), a.getBottom() - 24, a.getWidth(), 18), juce::Justification::centred);
@@ -1864,37 +2006,46 @@ void XyPad::paintTimeline (juce::Graphics& g)
     const bool muted = proc.params.getRawParameterValue ("xy_mute")->load() > 0.5f;
     const float w = all.getWidth(), top = all.getY() + rulerH;
     const int stride = juce::jmax (1, bars / 8);
+    if (! g.clipRegionIntersects (all.getSmallestIntegerContainer())) return;
     paintRuler (g, all, bars, beats);
-    bool used[xySlots] {};
-    for (int k = 0; k < xySlots; ++k) for (int i = 0; i < n && ! used[k]; ++i) used[k] = proc.engine.motion[(size_t) k][(size_t) i] != 0;
-    const bool two = used[1] && used[0];           // 片方だけなら、1段を大きく使う
-    const float row = (all.getBottom() - top) / (two ? 2.0f : 1.0f);
-    for (int k = 0; k < xySlots; ++k)
+    juce::uint64 key = 14695981039346656037ull + (juce::uint64) bars + ((juce::uint64) getWidth() << 16) + ((juce::uint64) (scaleOf (g) * 1000) << 32);
+    for (auto& track : proc.engine.motion) key = digest (track, n, key);
+    if (key != blocksKey)
     {
-        const float y = top + (two ? row * k : 0.0f);
-        for (int i = 0; i < n;)
+        blocksKey = key;
+        blocks.clear();
+        for (size_t k = 0; k < xySlots; ++k) { used[k] = false; for (int i = 0; i < n && ! used[k]; ++i) used[k] = proc.engine.motion[k][(size_t) i] != 0; }
+        const bool two = used[1] && used[0];       // 片方だけなら、1段を大きく使う
+        const float row = (all.getBottom() - top) / (two ? 2.0f : 1.0f);
+        for (int k = 0; k < xySlots; ++k)
         {
-            const int type = unpackXy (proc.engine.motion[(size_t) k][(size_t) i]).type, from = i;
-            juce::Path line;
-            for (; i < n; ++i)
+            const float y = top + (two ? row * k : 0.0f);
+            for (int i = 0; i < n;)
             {
-                const auto p = unpackXy (proc.engine.motion[(size_t) k][(size_t) i]);
-                if (p.type != type) break;
-                const juce::Point<float> at (w * (i + 0.5f) / n, y + 4.0f + (1.0f - p.y) * (row - 8.0f));
-                if (i == from) line.startNewSubPath (at); else if (i % stride == 0) line.lineTo (at);
+                const int type = unpackXy (proc.engine.motion[(size_t) k][(size_t) i]).type, from = i;
+                juce::Path line;
+                for (; i < n; ++i)
+                {
+                    const auto p = unpackXy (proc.engine.motion[(size_t) k][(size_t) i]);
+                    if (p.type != type && i > from) break;
+                    const juce::Point<float> at (w * (i + 0.5f) / n, y + 4.0f + (1.0f - p.y) * (row - 8.0f));
+                    if (i == from) line.startNewSubPath (at); else if (i % stride == 0) line.lineTo (at);
+                }
+                if (type >= 0) blocks.push_back ({ { w * from / n, y + 1.0f, w * (i - from) / n, row - 2.0f }, type, outline (line, 1.4f, scaleOf (g)) });
             }
-            if (type < 0) continue;
-            const juce::Rectangle<float> block (w * from / n, y + 1.0f, w * (i - from) / n, row - 2.0f);
-            const auto c = xyColour (type).withMultipliedAlpha (muted ? 0.4f : 1.0f);
-            g.setColour (c.withMultipliedAlpha (0.38f));
-            g.fillRoundedRectangle (block, 3.0f);
-            g.setColour (c);
-            g.fillRect (block.withWidth (juce::jmin (3.0f, block.getWidth())));
-            g.strokePath (line, juce::PathStrokeType (1.4f));
-            g.setColour (muted ? cDim : cText);
-            g.setFont (font (14.0f));
-            if (block.getWidth() > 46.0f) g.drawText (xyNames[type], block.withTrimmedLeft (8), juce::Justification::centredLeft);
         }
+    }
+    for (auto& b : blocks)
+    {
+        const auto c = xyColour (b.type).withMultipliedAlpha (muted ? 0.4f : 1.0f);
+        g.setColour (c.withMultipliedAlpha (0.38f));
+        g.fillRoundedRectangle (b.box, 3.0f);
+        g.setColour (c);
+        g.fillRect (b.box.withWidth (juce::jmin (3.0f, b.box.getWidth())));
+        g.fillPath (b.line);
+        g.setColour (muted ? cDim : cText);
+        g.setFont (font (14.0f));
+        if (b.box.getWidth() > 46.0f) g.drawText (xyNames[b.type], b.box.withTrimmedLeft (8), juce::Justification::centredLeft);
     }
     if (! used[0] && ! used[1])
     {
@@ -1980,6 +2131,9 @@ KizamiEditor::KizamiEditor (KizamiProcessor& p)
                                                             &drumGrid, &drumView, &bassView, &bassBox, &keyBox, &allNotes, &sampleTab, &sample2Tab, &bassTab, &drumTab, &soundButton, &loadButton, &linkButton,
                                                             &pads, &stepsTab, &padsTab, &xyTab, &mixTab, &xyPad, &mixView, &padTimeline, &rec, &click, &hold, &xyHold })
         body.addAndMakeVisible (c);
+
+    // 自分の範囲をすべて塗る部品。後ろの画面まで描き直さずに済む
+    for (auto* c : std::initializer_list<juce::Component*> { &body, &overview, &sliceView, &grid, &drumGrid, &drumView, &bassView, &pads, &filter, &xyPad, &mixView, &padTimeline }) c->setOpaque (true);
 
     auto setup = [] (juce::TextButton& b, const char* text, const char* tip, std::function<void()> f)
     {
@@ -2503,14 +2657,28 @@ void KizamiEditor::timerCallback()
     exportPanel.tick();
     const bool host = proc.hostPlaying, pv = proc.preview;
     if (host && pv) proc.preview = false;          // Cubase の再生を優先
-    play.setToggleState (pv && ! host, juce::dontSendNotification);
-    play.setButtonText (host ? "Synced" : pv ? "Stop" : proc.isStandalone() ? "Play" : "Preview");
+    if (const int state = host ? 2 : pv ? 1 : 0; state != playShown)
+    {
+        playShown = state;
+        play.setToggleState (pv && ! host, juce::dontSendNotification);
+        play.setButtonText (host ? "Synced" : pv ? "Stop" : proc.isStandalone() ? "Play" : "Preview");
+    }
+    const auto& knob = proc.params;
     const juce::String pre = KizamiProcessor::prefix[proc.layer];
-    const auto hi = FilterView::describe (false, proc.params.getParameter (pre + "highpass")->getValue());
-    const auto lo = FilterView::describe (true, proc.params.getParameter (pre + "filter")->getValue());
-    if (hi != body.high || lo != body.low) { body.high = hi; body.low = lo; body.repaint (0, 599, 410, 24); }
-    if (! bpm.isBeingEdited())
-        bpm.setText (juce::String (proc.isStandalone() ? proc.ownBpm.load() : proc.shownBpm.load(), 1) + " BPM", juce::dontSendNotification);
+    const float highNow = knob.getParameter (pre + "highpass")->getValue(), lowNow = knob.getParameter (pre + "filter")->getValue();
+    if (highNow != highShown || lowNow != lowShown)
+    {
+        highShown = highNow;
+        lowShown = lowNow;
+        body.high = FilterView::describe (false, highNow);
+        body.low = FilterView::describe (true, lowNow);
+        body.repaint (0, 599, 410, 24);
+    }
+    if (const double now = proc.isStandalone() ? proc.ownBpm.load() : proc.shownBpm.load(); ! bpm.isBeingEdited() && now != bpmShown)
+    {
+        bpmShown = now;
+        bpm.setText (juce::String (now, 1) + " BPM", juce::dontSendNotification);
+    }
 
     // モニターの同期信号が届かない環境 (リモートデスクトップなど) でも画面を更新する
     // 選択メニューや説明の吹き出しは別の窓なので、まとめて更新する
